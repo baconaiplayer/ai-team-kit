@@ -148,7 +148,15 @@ ${pend.length ? pend.map((d) => `<div class="card"><b>${esc(d.title)}</b> <span 
         if (req.method === 'GET' && url.pathname === '/api/doctor' && o.doctor) return json(200, await o.doctor())
         if (req.method === 'GET' && url.pathname === '/api/asks') {
           const rows = await core.store.listTasks({ type: 'owner_chat', limit: 20, order: 'created_desc' })
-          return json(200, rows.map((r) => ({ id: r.id, title: r.title, assignee: core.getRole(r.assignee)?.title ?? r.assignee, status: r.status, result: (r.result as { summary?: string; error?: string } | null)?.summary ?? (r.result as { error?: string } | null)?.error ?? null })))
+          // 團隊實際回覆的內容：這張任務與它拆出去的子任務底下的留言（chat_task）
+          const chatOf = (t: { payload?: unknown }) => (((t.payload ?? {}) as { chat?: { by?: string; text?: string; at?: string }[] }).chat ?? []).filter((c) => c.text)
+          const out = []
+          for (const r of rows) {
+            const kids = await core.store.listTasks({ parentTaskId: r.id, limit: 20 })
+            const replies = [...chatOf(r), ...kids.flatMap(chatOf)].sort((a, b) => String(a.at).localeCompare(String(b.at))).map((c) => ({ by: core.getRole(c.by ?? '')?.title ?? c.by ?? '', text: c.text! }))
+            out.push({ id: r.id, title: r.title, assignee: core.getRole(r.assignee)?.title ?? r.assignee, status: r.status, result: (r.result as { summary?: string; error?: string } | null)?.summary ?? (r.result as { error?: string } | null)?.error ?? null, replies })
+          }
+          return json(200, out)
         }
         return json(404, { ok: false })
       }

@@ -240,11 +240,16 @@ export async function teamCommand(cmd: string, rest: string[], cwd: string, env:
     return 0
   }
   if (cmd === 'asks') {
-    const rows = await callServer<{ title: string; assignee: string; status: string; result: string | null }[]>(info, '/api/asks')
+    const rows = await callServer<{ title: string; assignee: string; status: string; result: string | null; replies?: { by: string; text: string }[] }[]>(info, '/api/asks')
     if (json) { out(JSON.stringify(rows, null, 2)); return 0 }
     out(t('asksHead'))
     if (!rows.length) out(`  ${t('noneYet')}`)
-    for (const x of rows) out(`  [${x.status}] ${x.title}（${x.assignee}）${x.result ? `：${x.result}` : ''}`)
+    for (const x of rows) {
+      out(`  [${x.status}] ${x.title}（${x.assignee}）`)
+      // 有實際回覆就印回覆內容（這才是使用者要的答案）；沒有才印收尾摘要
+      if (x.replies?.length) for (const rp of x.replies) out(`    ${rp.by}：${rp.text.replace(/\n/g, '\n    ')}`)
+      else if (x.result) out(`    ${x.result}`)
+    }
     return 0
   }
   return 1

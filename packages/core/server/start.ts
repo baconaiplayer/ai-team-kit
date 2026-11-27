@@ -239,7 +239,11 @@ export async function startTeam(o: StartOptions) {
       if (p.replied || !p.from_chat?.chatId || !tg) continue
       const res = (r.result ?? {}) as { summary?: string; error?: string; reason?: string }
       const who = core.getRole(r.assignee)?.title ?? r.assignee
-      const text = r.status === 'done' ? tr(M, project.locale)('chatDone', { who, text: res.summary ?? r.title }) : tr(M, project.locale)('chatFailed', { who, text: res.error ?? res.reason ?? r.status })
+      // 團隊實際回覆的內容（這張與子任務底下的留言）優先；沒有才用收尾摘要
+      const chatOf = (x: { payload?: unknown }) => (((x.payload ?? {}) as { chat?: { by?: string; text?: string; at?: string }[] }).chat ?? []).filter((c) => c.text)
+      const kids = await store.listTasks({ parentTaskId: r.id, limit: 20 })
+      const replies = [...chatOf(r), ...kids.flatMap(chatOf)].sort((a, b) => String(a.at).localeCompare(String(b.at))).map((c) => `${core.getRole(c.by ?? '')?.title ?? c.by}：${c.text}`)
+      const text = r.status === 'done' ? tr(M, project.locale)('chatDone', { who, text: replies.length ? replies.join('\n\n') : res.summary ?? r.title }) : tr(M, project.locale)('chatFailed', { who, text: res.error ?? res.reason ?? r.status })
       await tg.sendMessage(p.from_chat.chatId, text).catch(() => undefined)
       await store.updateTask(r.id, { payload: { ...p, replied: true } as never })
     }

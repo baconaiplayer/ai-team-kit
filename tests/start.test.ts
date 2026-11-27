@@ -158,6 +158,11 @@ describe('在對話框操作團隊（status／ask／approvals／approve）', () 
     expect((await run('status')).out).toMatch(/「Studio」8 位員工/)
     expect((await run('ask', '幫我寫這個月的電子報')).out).toMatch(/交給營運長了/)
     expect((await run('asks')).out).toMatch(/幫我寫這個月的電子報（營運長）/)
+    // 團隊在子任務底下回覆：asks 要印出回覆的內容，不是只有收尾摘要
+    const ask = (await team.store.listTasks({ type: 'owner_chat', limit: 1 }))[0]
+    await team.core.createTask({ createdBy: 'coo', assignee: 'assistant', type: 'delegated', title: '寫電子報', parentTaskId: ask.id, payload: { chat: [{ at: new Date().toISOString(), by: 'assistant', text: '標題建議：十一月的三件好事' }] } })
+    await team.store.updateTask(ask.id, { status: 'done', result: { summary: '依子任務結果收尾' } as never })
+    expect((await run('asks')).out).toMatch(/特助：標題建議：十一月的三件好事/)
 
     team.core.registerAction('refund', { run: async () => ({ ok: true }) })
     team.core.defineRole({ ...team.core.getRole('coo')!, tools: { ...team.core.getRole('coo')!.tools, refund: 'L3' } })
