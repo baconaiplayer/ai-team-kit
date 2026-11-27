@@ -177,6 +177,7 @@ describe('在對話框操作團隊（status／ask／approvals／approve）', () 
     try { await main(['doctor'], env, dir) } finally { (process.stdout as unknown as { write: typeof ow }).write = ow }
     expect(dl.join('')).toMatch(/地端工人有心跳/)
     expect(dl.join('')).not.toMatch(/要設 AITEAM_DATABASE_URL/)
+    expect(dl.join('')).toMatch(/綠  排程都在跑/)
     await team.stop()
     expect(readServerInfo(serverInfoFile(join(state, 'studio')))).toBeNull()
   }, 120_000)

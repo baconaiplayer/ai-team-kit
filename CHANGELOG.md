@@ -2,6 +2,13 @@
 
 格式：每一版一段，第一行是「這版學會了什麼」（一句話，會放進週報）。版本照 semver：修正＝patch、加功能＝minor、專案要配合改的＝major（附升級說明）。
 
+## 0.7.2（2026-11-27）
+
+這版學會了：npm 會用 package-lock.json 把 git 依賴鎖在舊 commit，升級一定要指名版本安裝。
+
+- 修：`update` 只改 package.json 的話會被 package-lock.json 鎖在舊版：改成 `npm install <套件>@github:…#<版本>`。
+- 修：`start` 跑的收件匣與 PM 每日沒寫進排程紀錄表，健康檢查一直說「從來沒有跑過」。
+
 ## 0.7.1（2026-11-27）
 
 這版學會了：使用者「用 Claude 安裝」，Claude 的程式往往不在 PATH 上（桌面版、編輯器擴充套件各放各的），要自己去找。

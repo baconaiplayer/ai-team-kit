@@ -11,7 +11,7 @@
  *   telegram setup --token …  接 Telegram（選用）
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineMessages, getLocale, normalizeLocale, setLocale, tr } from '../i18n'
@@ -177,9 +177,8 @@ export async function teamCommand(cmd: string, rest: string[], cwd: string, env:
     const name = Object.keys(pkg.dependencies ?? {}).find((k) => k.endsWith('/ai-team-kit')) ?? '@baconaiplayer/ai-team-kit'
     const before = pkg.dependencies?.[name] ?? ''
     if (before.startsWith('file:')) { out(t('updateLocal')); return 0 }
-    pkg.dependencies = { ...(pkg.dependencies ?? {}), [name]: `github:baconaiplayer/ai-team-kit#${latest}` }
-    writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`)
-    const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-audit', '--no-fund'], { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+    // 一定要指名版本安裝：只改 package.json 的話 package-lock.json 會把舊版鎖住
+    const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-audit', '--no-fund', `${name}@github:baconaiplayer/ai-team-kit#${latest}`], { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
     if (npm.status !== 0) { out(t('setupInstallFail')); return 1 }
     const wasRunning = !!r.info
     if (r.info) {

@@ -251,14 +251,15 @@ export async function startTeam(o: StartOptions) {
       const day = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`
       if (day !== lastDaily && local.getHours() >= 8) {
         lastDaily = day
-        if (pm) { const made = await pm.ensureDailyTasks(); await duty.logDutyRun('pm_daily', { made: made.length }) }
+        if (pm) { const made = await pm.ensureDailyTasks(); await store.insertDutyRun({ job: 'pm_daily', ok: true, result: { made: made.length } }) }
         await duty.ensureReviewTasks()
       }
       // 這台電腦就是工作主機：每輪記一次心跳（健康檢查看這個）
       await store.setSetting('system', 'local_heartbeat', { at: now.toISOString() }, 'start')
       await inbox.sweep()
       const ran = await inbox.runInbox({ deadlineMs: 120_000 })
-      await duty.logDutyRun('inbox', { tasks: Array.isArray(ran) ? ran.length : 0 })
+      // 跟本機排程一樣回報一聲（職責巡查讀進來記在負責人名下；健康檢查看這張）
+      await store.insertDutyRun({ job: 'inbox', ok: true, result: { tasks: Array.isArray(ran) ? ran.length : 0 } })
       await rooms.sweep()
       if (local.getHours() !== lastHour) {
         lastHour = local.getHours()
