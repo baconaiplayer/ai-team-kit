@@ -2,6 +2,15 @@
 
 格式：每一版一段，第一行是「這版學會了什麼」（一句話，會放進週報）。版本照 semver：修正＝patch、加功能＝minor、專案要配合改的＝major（附升級說明）。
 
+## 0.7.1（2026-11-27）
+
+這版學會了：使用者「用 Claude 安裝」，Claude 的程式往往不在 PATH 上（桌面版、編輯器擴充套件各放各的），要自己去找。
+
+- 修：用 Claude 桌面版或 VS Code／Cursor 的 Claude Code 安裝時「找不到 AI」：`claude` 不在 PATH 也會找（正在 Claude Code 裡跑的那支、原生安裝器、桌面版 `~/Library/Application Support/Claude/claude-code/…`、編輯器擴充套件；同一處挑最新版），實測桌面版那支在背景用訂閱回答正常。
+- 修：用內建資料庫時 `doctor` 要你設 AITEAM_DATABASE_URL：團隊上班中改問它（只看它自己會跑的排程、列出偵測到的 AI），沒上班就開內建資料庫；`migrate` 說明會自己建表。上班時每輪記心跳、PM 每日記排程。
+- 加：`npx ai-team-kit dashboard`（用瀏覽器打開帶通行碼的完整網址）；通行碼存在設定資料夾、重開沿用，開過一次的瀏覽器 30 天內直接進得來；被擋的頁面說明怎麼打開。
+- 加：`npx ai-team-kit update`：換到 GitHub 上最新版、npm install、正在上班就用新版重開。
+
 ## 0.7.0（2026-11-27）
 
 這版學會了：使用者在 AI 對話框說一句「幫我安裝」就要能用到底——不用 Docker、不用網址、不用打指令，對話框本身就是操作介面。

@@ -10,7 +10,7 @@
  *
  * 設定都在 ~/.ai-team-kit/<代號>/env（init 建好的）：TELEGRAM_BOT_TOKEN、KIT_CRON_SECRET、（選填）AITEAM_DATABASE_URL、各家 API 金鑰。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -40,6 +40,9 @@ import type { Store } from '../store/types'
 import { findBin, loadConfig, parseEnvFile, type Env } from '../worker/common'
 import { runDevOnce } from '../worker/dev'
 import { startDashboard } from './dashboard'
+import { runDoctor, doctorText } from '../cli/doctor'
+import { appliedMigrations } from '../store/migrate'
+import { aiDetectText } from '../cli/aiDetect'
 import { removeServerInfo, serverInfoFile, writeServerInfo } from './control'
 import { randomBytes } from 'node:crypto'
 import { telegramApi, telegramPoller, type TelegramApi } from './telegram'
@@ -206,7 +209,20 @@ export async function startTeam(o: StartOptions) {
     const { id } = await core.createTask({ createdBy: from?.by ?? owner, assignee: to, type: OWNER_CHAT, title: text.slice(0, 120), payload: { detail: text.slice(0, 4000), ...(from ? { from_chat: from } : {}) } })
     return { taskId: id, to: core.getRole(to)?.title ?? to }
   }
-  const dash = await startDashboard({ core, owner, cronSecret, port: o.port ?? Number(env.AITEAM_PORT || 4317), apiToken, onAsk: (text) => askTeam(text, { channel: 'cli', by: owner }) })
+  // 健康檢查：只看 start 自己會跑的排程（收件匣、PM 每日；有開本機開發才看它），AI 用偵測到的
+  const doctor = async () => {
+    const pool = (store as PgStore).pool
+    let applied: Record<string, string> | undefined
+    if (pool) { const c = await pool.connect(); try { applied = await appliedMigrations(c, project.schema) } finally { c.release() } }
+    const want = ['inbox', 'pm_daily', ...(o.withDev ? ['local_dev'] : [])]
+    const r = await runDoctor({ store, project, roles, applied, env, projectDir: o.cwd, duty: coreDutyJobs(project.locale).filter((j) => want.includes(j.key) && roles.some((x) => x.id === j.owner)) })
+    return { ok: r.ok, text: `${doctorText(r, project.locale)}\n${aiDetectText(found, project.locale)}` }
+  }
+  const secretsFile = join(stateDir, 'dashboard.json')
+  let secrets: { token: string; session: string }
+  try { secrets = JSON.parse(readFileSync(secretsFile, 'utf8')) } catch { secrets = { token: randomBytes(24).toString('base64url'), session: randomBytes(24).toString('base64url') } }
+  if (!existsSync(secretsFile)) { mkdirSync(stateDir, { recursive: true }); writeFileSync(secretsFile, JSON.stringify(secrets)); if (process.platform !== 'win32') chmodSync(secretsFile, 0o600) }
+  const dash = await startDashboard({ core, owner, cronSecret, secrets, port: o.port ?? Number(env.AITEAM_PORT || 4317), apiToken, doctor, onAsk: (text) => askTeam(text, { channel: 'cli', by: owner }) })
   log(t('dash', { url: dash.url }))
   // 給 npx ai-team-kit status／approve／ask 找到這個伺服器（只有自己讀得到）
   const infoFile = serverInfoFile(stateDir)
@@ -235,9 +251,11 @@ export async function startTeam(o: StartOptions) {
       const day = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`
       if (day !== lastDaily && local.getHours() >= 8) {
         lastDaily = day
-        if (pm) await pm.ensureDailyTasks()
+        if (pm) { const made = await pm.ensureDailyTasks(); await duty.logDutyRun('pm_daily', { made: made.length }) }
         await duty.ensureReviewTasks()
       }
+      // 這台電腦就是工作主機：每輪記一次心跳（健康檢查看這個）
+      await store.setSetting('system', 'local_heartbeat', { at: now.toISOString() }, 'start')
       await inbox.sweep()
       const ran = await inbox.runInbox({ deadlineMs: 120_000 })
       await duty.logDutyRun('inbox', { tasks: Array.isArray(ran) ? ran.length : 0 })

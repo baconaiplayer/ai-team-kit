@@ -181,6 +181,8 @@ export const UPGRADE = defineMessages({
 // ─────────── 主選單（main.ts） ───────────
 export const MAIN = defineMessages({
   noDefault: { 'zh-TW': 'aiteam.config.ts 沒有 export default defineProject(...)', en: 'aiteam.config.ts has no export default defineProject(...)' },
+  stopFirst: { 'zh-TW': '團隊正在上班（內建資料庫被它開著）：先 npx ai-team-kit stop，做完再 start --background', en: 'The team is running (it holds the built-in database): run npx ai-team-kit stop first, then start --background again' },
+  migrateLocal: { 'zh-TW': '用的是內建資料庫：每次上班（start）會自己建好、升級資料表，不用手動跑 migrate', en: 'Using the built-in database: tables are created and upgraded automatically every time the team starts; no need to run migrate' },
   needDb: { 'zh-TW': '要設 AITEAM_DATABASE_URL（放專案的密鑰檔，不進 repo）', en: 'Set AITEAM_DATABASE_URL (in the project\'s key file, not in the repo)' },
   usageRelease: { 'zh-TW': '用法：ai-team-kit worker release [auto|release|makeup|hotfix|prd] [--dry]', en: 'Usage: ai-team-kit worker release [auto|release|makeup|hotfix|prd] [--dry]' },
   usageWorker: { 'zh-TW': '用法：ai-team-kit worker dev｜release｜backup', en: 'Usage: ai-team-kit worker dev|release|backup' },

@@ -89,3 +89,27 @@ describe('detectAi', () => {
     expect(await runner!({ agentId: 'a', purpose: 'p', system: 's', user: 'u', tier: 'fast', difficulty: 'light' })).toMatchObject({ text: '本機回答', model: 'ollama/tiny:1b', via: 'subscription' })
   })
 })
+
+describe('找 claude：不在 PATH 也找得到（桌面版、編輯器擴充套件、正在 Claude Code 裡跑）', () => {
+  it('照順序找、同一處挑最新版、虛擬機用的那個不要', async () => {
+    const { findBin } = await import('../packages/core/worker/common')
+    const { mkdtempSync, mkdirSync, writeFileSync, chmodSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const home = mkdtempSync(join(tmpdir(), 'kit-home-'))
+    const mk = (p: string) => { mkdirSync(join(p, '..'), { recursive: true }); writeFileSync(p, '#!/bin/sh\n'); chmodSync(p, 0o755); return p }
+    const exe = process.platform === 'win32' ? 'claude.exe' : 'claude'
+    expect(findBin('claude', { PATH: '/nonexistent', HOME: home, USERPROFILE: home })).toBeNull()
+    mk(join(home, '.vscode', 'extensions', 'anthropic.claude-code-2.1.9-darwin-arm64', 'resources', 'native-binary', exe))
+    const newer = mk(join(home, '.vscode', 'extensions', 'anthropic.claude-code-2.1.10-darwin-arm64', 'resources', 'native-binary', exe))
+    expect(findBin('claude', { PATH: '/nonexistent', HOME: home, USERPROFILE: home })).toBe(newer)
+    if (process.platform === 'darwin') {
+      mk(join(home, 'Library', 'Application Support', 'Claude', 'claude-code-vm', '9.9.9', 'claude'))
+      const desktop = mk(join(home, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.330', 'abc123', 'claude.app', 'Contents', 'MacOS', 'claude'))
+      expect(findBin('claude', { PATH: '/nonexistent', HOME: home })).toBe(desktop)
+    }
+    const running = mk(join(home, 'running', exe))
+    expect(findBin('claude', { PATH: '/nonexistent', HOME: home, USERPROFILE: home, CLAUDE_CODE_EXECPATH: running })).toBe(running)
+    expect(findBin('codex', { PATH: '/nonexistent', HOME: home })).toBeNull()
+  })
+})

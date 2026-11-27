@@ -11,7 +11,7 @@
  *   telegram setup --token …  接 Telegram（選用）
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineMessages, getLocale, normalizeLocale, setLocale, tr } from '../i18n'
@@ -26,6 +26,10 @@ const M = defineMessages({
   already: { 'zh-TW': (v: { url: string }) => `團隊已經在上班了。儀表板：${v.url}`, en: (v: { url: string }) => `The team is already at work. Dashboard: ${v.url}` },
   bgStarted: { 'zh-TW': (v: { url: string; log: string }) => `團隊在背景上班了（關掉這個視窗也不會停）。\n儀表板：${v.url}\n紀錄：${v.log}\n下班：npx ai-team-kit stop`, en: (v: { url: string; log: string }) => `The team is working in the background (closing this window won't stop it).\nDashboard: ${v.url}\nLog: ${v.log}\nStop: npx ai-team-kit stop` },
   bgFailed: { 'zh-TW': (v: { log: string }) => `背景啟動失敗，看紀錄：${v.log}`, en: (v: { log: string }) => `Background start failed; see the log: ${v.log}` },
+  dashOpen: { 'zh-TW': (v: { url: string }) => `已經用瀏覽器打開儀表板；沒跳出來的話複製這個完整網址：${v.url}`, en: (v: { url: string }) => `Opened the dashboard in your browser; if nothing appeared, copy this full URL: ${v.url}` },
+  updateFail: { 'zh-TW': '連不到 GitHub 看最新版本，晚點再試', en: 'Could not reach GitHub to check the latest version; try again later' },
+  updateLocal: { 'zh-TW': '這個專案用的是本機的模組（file:），不用更新', en: 'This project uses a local copy of the kit (file:); nothing to update' },
+  updated: { 'zh-TW': (v: { from: string; to: string; restarted: boolean }) => `更新好了：${v.from} → ${v.to}${v.restarted ? '，團隊已經用新版重新上班' : ''}`, en: (v: { from: string; to: string; restarted: boolean }) => `Updated: ${v.from} → ${v.to}${v.restarted ? '; the team restarted on the new version' : ''}` },
   stopped: { 'zh-TW': '團隊下班了', en: 'The team has stopped' },
   statusHead: { 'zh-TW': (v: { name: string; n: number; on: number }) => `「${v.name}」${v.n} 位員工（${v.on} 位上班中）`, en: (v: { name: string; n: number; on: number }) => `"${v.name}": ${v.n} staff (${v.on} on duty)` },
   pendingN: { 'zh-TW': (v: { n: number }) => `等你決定：${v.n} 件${v.n ? '（npx ai-team-kit approvals 看內容）' : ''}`, en: (v: { n: number }) => `Waiting for you: ${v.n}${v.n ? ' (npx ai-team-kit approvals for details)' : ''}` },
@@ -161,6 +165,39 @@ export async function teamCommand(cmd: string, rest: string[], cwd: string, env:
   const info = r.info
   const json = rest.includes('--json')
 
+  if (cmd === 'update') {
+    // 換到 GitHub 上最新的版本（看 tag）→ npm install → 正在上班就重開
+    const ls = spawnSync('git', ['ls-remote', '--tags', 'https://github.com/baconaiplayer/ai-team-kit.git'], { encoding: 'utf8' })
+    const tags = [...String(ls.stdout).matchAll(/refs\/tags\/v(\d+)\.(\d+)\.(\d+)$/gm)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])])
+    if (!tags.length) { out(t('updateFail')); return 1 }
+    tags.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])
+    const latest = `v${tags[0].join('.')}`
+    const pkgFile = join(cwd, 'package.json')
+    const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { dependencies?: Record<string, string> }
+    const name = Object.keys(pkg.dependencies ?? {}).find((k) => k.endsWith('/ai-team-kit')) ?? '@baconaiplayer/ai-team-kit'
+    const before = pkg.dependencies?.[name] ?? ''
+    if (before.startsWith('file:')) { out(t('updateLocal')); return 0 }
+    pkg.dependencies = { ...(pkg.dependencies ?? {}), [name]: `github:baconaiplayer/ai-team-kit#${latest}` }
+    writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`)
+    const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-audit', '--no-fund'], { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+    if (npm.status !== 0) { out(t('setupInstallFail')); return 1 }
+    const wasRunning = !!r.info
+    if (r.info) {
+      try { process.kill(r.info.pid, 'SIGTERM') } catch { /* 已經停了 */ }
+      for (let i = 0; i < 40 && readServerInfo(serverInfoFile(stateDirOf(r.key, env))); i++) await new Promise((x) => setTimeout(x, 250))
+      // 用新版的指令重開（node_modules 裡的那份）
+      spawnSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['ai-team-kit', 'start', '--background'], { cwd, stdio: 'inherit', env: env as NodeJS.ProcessEnv, shell: process.platform === 'win32' })
+    }
+    out(t('updated', { from: before.split('#')[1] ?? before, to: latest, restarted: wasRunning }))
+    return 0
+  }
+  if (cmd === 'dashboard') {
+    // 用瀏覽器打開儀表板（完整網址帶通行碼）
+    const opener = process.platform === 'darwin' ? ['open', [info.url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', info.url]] : ['xdg-open', [info.url]]
+    try { spawn(opener[0] as string, opener[1] as string[], { stdio: 'ignore', detached: true }).unref() } catch { /* 開不了就印網址 */ }
+    out(t('dashOpen', { url: info.url }))
+    return 0
+  }
   if (cmd === 'status') {
     const s = await callServer<{ project: { name: string }; team: { on: boolean }[]; pending: number; openTasks: unknown[]; last24h: { at: string; agent: string; summary: string }[] }>(info, '/api/status')
     if (json) { out(JSON.stringify(s, null, 2)); return 0 }
@@ -214,4 +251,4 @@ export async function teamCommand(cmd: string, rest: string[], cwd: string, env:
   return 1
 }
 
-export const TEAM_COMMANDS = ['setup', 'start', 'stop', 'status', 'approvals', 'approve', 'reject', 'revise', 'ask', 'asks', 'telegram']
+export const TEAM_COMMANDS = ['update', 'dashboard', 'setup', 'start', 'stop', 'status', 'approvals', 'approve', 'reject', 'revise', 'ask', 'asks', 'telegram']

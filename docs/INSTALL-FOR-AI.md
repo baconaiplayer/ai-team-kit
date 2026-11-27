@@ -58,6 +58,9 @@ If `setup` says no AI was found: rule-based work still runs; suggest the free Ol
 | 改一下再送 · send it back | `npx ai-team-kit revise <編號 code> <要改哪裡 what to change>` |
 | 幫我做… · please do… | `npx ai-team-kit ask "<他說的事 their words>"`，之後 / later `npx ai-team-kit asks` |
 | 下班／上班 · stop / start | `npx ai-team-kit stop`／`npx ai-team-kit start --background` |
+| 打開儀表板 · open the dashboard | `npx ai-team-kit dashboard`（不要只給 `127.0.0.1:4317`，要用這個指令打開帶通行碼的網址 / don't hand out the bare URL） |
+| 檢查一下 · health check | `npx ai-team-kit doctor` |
+| 更新 · update | `npx ai-team-kit update` |
 | 想在手機收通知 · phone notifications | 帶他跟 Telegram 的 @BotFather 要 token，執行 `npx ai-team-kit telegram setup --token <token>`，再重新上班 / get a token from @BotFather, run the command, restart |
 
 **同意、駁回只照使用者明確說的做**，不要替他決定；編號對不上就先列出來問。

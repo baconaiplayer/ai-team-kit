@@ -28,7 +28,7 @@ const M = defineMessages({
   calls: { 'zh-TW': (v: { n: number; ok: number }) => `${v.n} 次，成功 ${v.ok}%`, en: (v: { n: number; ok: number }) => `${v.n} calls, ${v.ok}% ok` },
   on: { 'zh-TW': '上班中', en: 'on' },
   off: { 'zh-TW': '休息', en: 'off' },
-  denied: { 'zh-TW': '請用啟動時印出來的網址打開', en: 'Open the URL printed when the team started' },
+  denied: { 'zh-TW': '這個頁面要用帶通行碼的網址打開。請在專案資料夾執行：npx ai-team-kit dashboard（或在對話框跟 AI 說「打開儀表板」），它會幫你用瀏覽器打開。開過一次之後，這個瀏覽器 30 天內直接打這個網址就能進來。', en: 'This page needs the URL with its pass code. In the project folder run: npx ai-team-kit dashboard (or tell your AI "open the dashboard") and it opens the browser for you. After that, this browser can come straight here for 30 days.' },
   done: { 'zh-TW': '好了', en: 'Done' },
 })
 
@@ -45,14 +45,18 @@ export interface DashboardOptions {
   host?: string
   /** 本機 API 的金鑰（使用者的 AI 助理用 npx ai-team-kit status／approve／ask 打這裡）；沒給就不開 API */
   apiToken?: string
+  secrets?: { token: string; session: string }
+  /** 健康檢查（團隊上班時 doctor 走這裡，內建資料庫同時只能一個程式開） */
+  doctor?: () => Promise<{ ok: boolean; text: string }>
   /** 交辦一件事給團隊（ask） */
   onAsk?: (text: string) => Promise<{ taskId: string; to: string }>
 }
 
 export async function startDashboard(o: DashboardOptions): Promise<{ server: Server; url: string; port: number }> {
   const t = tr(M, o.core.project.locale)
-  const token = randomBytes(24).toString('base64url')
-  const session = randomBytes(24).toString('base64url')
+  // 通行碼與 cookie 可以由呼叫端固定（存在設定資料夾，重開團隊也沿用，瀏覽器 30 天內不用再帶通行碼）
+  const token = o.secrets?.token ?? randomBytes(24).toString('base64url')
+  const session = o.secrets?.session ?? randomBytes(24).toString('base64url')
   const host = o.host ?? '127.0.0.1'
   const cookieOk = (req: IncomingMessage) => (req.headers.cookie ?? '').split(/;\s*/).some((c) => c.startsWith('aiteam=') && same(c.slice(7), session))
 
@@ -141,6 +145,7 @@ ${pend.length ? pend.map((d) => `<div class="card"><b>${esc(d.title)}</b> <span 
           if (!text) return json(400, { ok: false })
           return json(200, { ok: true, ...(await o.onAsk(text.slice(0, 4000))) })
         }
+        if (req.method === 'GET' && url.pathname === '/api/doctor' && o.doctor) return json(200, await o.doctor())
         if (req.method === 'GET' && url.pathname === '/api/asks') {
           const rows = await core.store.listTasks({ type: 'owner_chat', limit: 20, order: 'created_desc' })
           return json(200, rows.map((r) => ({ id: r.id, title: r.title, assignee: core.getRole(r.assignee)?.title ?? r.assignee, status: r.status, result: (r.result as { summary?: string; error?: string } | null)?.summary ?? (r.result as { error?: string } | null)?.error ?? null })))
@@ -150,7 +155,7 @@ ${pend.length ? pend.map((d) => `<div class="card"><b>${esc(d.title)}</b> <span 
       // 第一次：一次性 token 換 cookie
       if (req.method === 'GET' && url.searchParams.has('t')) {
         if (!same(url.searchParams.get('t') ?? '', token)) { res.writeHead(403).end(t('denied')); return }
-        res.writeHead(302, { 'set-cookie': `aiteam=${session}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }).end()
+        res.writeHead(302, { 'set-cookie': `aiteam=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`, location: '/' }).end()
         return
       }
       if (!cookieOk(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end(t('denied')); return }

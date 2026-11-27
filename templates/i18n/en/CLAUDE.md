@@ -19,6 +19,9 @@ The team works in the background (`npx ai-team-kit start --background`). The use
 | Send it back with changes | `npx ai-team-kit revise <code> <what to change>` |
 | Please do … (a task, a feature) | `npx ai-team-kit ask "<their words>"`; later `npx ai-team-kit asks` for results |
 | Stop / start | `npx ai-team-kit stop` / `npx ai-team-kit start --background` |
+| Open the dashboard | `npx ai-team-kit dashboard` (opens the full URL with its pass code in the browser) |
+| Health check | `npx ai-team-kit doctor` |
+| Update the AI team | `npx ai-team-kit update` (latest version, restarts the team) |
 | Phone notifications | have them get a token from @BotFather on Telegram → `npx ai-team-kit telegram setup --token <token>` → restart |
 
 - **Approve or reject only when the user clearly says so**; never decide for them. If the code is unclear, list the items and ask.

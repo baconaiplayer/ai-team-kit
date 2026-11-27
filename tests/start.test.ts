@@ -169,6 +169,14 @@ describe('在對話框操作團隊（status／ask／approvals／approve）', () 
     expect((await run('reject', r.shortCode)).out).toMatch(/要寫原因/)
     expect((await run('approve', r.shortCode)).out).toMatch(/已執行/)
     expect((await run('approvals')).out).toMatch(/沒有等你決定的事/)
+    expect((await run('doctor')).code).toBe(1) // doctor 不是 teamCommand，回 1 不處理
+    const { main } = await import('../packages/core/cli/main')
+    const dl: string[] = []
+    const ow = process.stdout.write.bind(process.stdout)
+    ;(process.stdout as unknown as { write: (s: string) => boolean }).write = (s: string) => { dl.push(String(s)); return true }
+    try { await main(['doctor'], env, dir) } finally { (process.stdout as unknown as { write: typeof ow }).write = ow }
+    expect(dl.join('')).toMatch(/地端工人有心跳/)
+    expect(dl.join('')).not.toMatch(/要設 AITEAM_DATABASE_URL/)
     await team.stop()
     expect(readServerInfo(serverInfoFile(join(state, 'studio')))).toBeNull()
   }, 120_000)

@@ -30,6 +30,8 @@ import { runDevOnce } from '../worker/dev'
 import { runBackupOnce } from '../worker/backup'
 import { runReleaseOnce, type ReleasePhase } from '../worker/release'
 import { initCommand } from './init'
+import { callServer, readServerInfo, serverInfoFile, stateDirOf } from '../server/control'
+import { openLocalStore } from '../store/pglite'
 import { teamCommand } from './team-commands'
 import { getLocale, normalizeLocale, setLocale, tr, type Locale } from '../i18n'
 import { MAIN, SEP } from './messages'
@@ -79,7 +81,7 @@ export async function main(argv0: string[], env = process.env, cwd = process.cwd
       const r = await runDevOnce({ env, log: out })
       return r.outcome === 'error' ? 1 : 0
     }
-    case 'setup': case 'start': case 'stop': case 'status': case 'approvals': case 'approve': case 'reject': case 'revise': case 'ask': case 'asks': case 'telegram':
+    case 'update': case 'dashboard': case 'setup': case 'start': case 'stop': case 'status': case 'approvals': case 'approve': case 'reject': case 'revise': case 'ask': case 'asks': case 'telegram':
       return teamCommand(cmd, rest, cwd, env, out)
     case 'init':
       return initCommand(rest, cwd, out)
@@ -113,6 +115,7 @@ export async function main(argv0: string[], env = process.env, cwd = process.cwd
     case 'verify': {
       const project = await loadProject(cwd, loc)
       useProject(project)
+      if (!url) { out(t('migrateLocal')); return 0 }
       const client = new pg.Client({ connectionString: needDb(), types: KIT_PG_TYPES })
       await client.connect()
       try {
@@ -141,7 +144,19 @@ export async function main(argv0: string[], env = process.env, cwd = process.cwd
       const project = await loadProject(cwd, loc)
       useProject(project)
       const roles = await loadRolesFromDir(join(cwd, 'agents'))
-      const store = new PgStore({ connectionString: needDb(), schema: project.schema })
+      // 沒設 AITEAM_DATABASE_URL＝用內建資料庫。團隊上班中（內建資料庫被它開著）：doctor 問它，其他的請先下班
+      let store: PgStore
+      if (url) store = new PgStore({ connectionString: url, schema: project.schema })
+      else {
+        const sdir = stateDirOf(project.key, env)
+        const info = readServerInfo(serverInfoFile(sdir))
+        if (info) {
+          if (cmd === 'doctor') { const r = await callServer<{ ok: boolean; text: string }>(info, '/api/doctor'); out(r.text); return r.ok ? 0 : 1 }
+          out(t('stopFirst'))
+          return 1
+        }
+        store = (await openLocalStore({ dir: env.AITEAM_LOCAL_DB ?? join(sdir, 'db'), schema: project.schema })).store
+      }
       try {
         const core = createAgentCore({ project, store })
         for (const r of roles) core.defineRole(r)

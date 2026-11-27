@@ -7,7 +7,7 @@
  *   - 工人自己跑的 git 一律關掉 hooks 與 fsmonitor（AI 改了 .git 也不會被工人執行）。
  */
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { tr } from '../i18n'
@@ -163,6 +163,45 @@ export function findBin(name: string, env: Env, configured?: string): string | n
       const q = join(d, name + e)
       if (d && existsSync(p)) return p
       if (d && existsSync(q)) return q
+    }
+  }
+  return name === 'claude' ? findBundledClaude(env) : null
+}
+
+/**
+ * claude 不在 PATH 上也找得到：Claude 桌面版、VS Code／Cursor／Windsurf 的 Claude Code 擴充套件、原生安裝器都把它放在自己的資料夾。
+ *   ① 正在 Claude Code 裡面跑（環境變數 CLAUDE_CODE_EXECPATH 指著自己）
+ *   ② 原生安裝器：~/.local/bin/claude、~/.claude/local/claude
+ *   ③ 桌面版（macOS）：~/Library/Application Support/Claude/claude-code/<版本>/<代碼>/claude.app/Contents/MacOS/claude
+ *      （claude-code-vm 那個是給虛擬機的 Linux 版，不要）；Windows：%APPDATA%\Claude\claude-code\…\claude.exe
+ *   ④ 編輯器擴充套件：~/.vscode、~/.vscode-insiders、~/.cursor、~/.windsurf 的 extensions/anthropic.claude-code-<版本>/resources/native-binary/claude
+ * 同一處有好幾版挑最新的（照資料夾名的版本號）。
+ */
+export function findBundledClaude(env: Env): string | null {
+  const ok = (p: string | undefined | null): p is string => !!p && existsSync(p) && statSync(p).isFile()
+  if (ok(env.CLAUDE_CODE_EXECPATH) && /claude(\.exe)?$/i.test(env.CLAUDE_CODE_EXECPATH!)) return env.CLAUDE_CODE_EXECPATH!
+  const home = env.HOME || env.USERPROFILE || ''
+  if (!home) return null
+  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude'
+  for (const p of [join(home, '.local', 'bin', exe), join(home, '.claude', 'local', exe)]) if (ok(p)) return p
+  const ver = (s: string) => (s.match(/\d+(\.\d+)*/)?.[0] ?? '0').split('.').map(Number)
+  const newestFirst = (names: string[]) => [...names].sort((a, b) => { const x = ver(a); const y = ver(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (y[i] ?? 0) - (x[i] ?? 0); if (d) return d } return 0 })
+  const ls = (d: string) => { try { return readdirSync(d) } catch { return [] as string[] } }
+  // 桌面版
+  const desktopRoots = process.platform === 'darwin' ? [join(home, 'Library', 'Application Support', 'Claude', 'claude-code')] : process.platform === 'win32' ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude', 'claude-code')] : []
+  for (const root of desktopRoots) {
+    for (const v of newestFirst(ls(root))) {
+      for (const h of ls(join(root, v))) {
+        for (const p of [join(root, v, h, 'claude.app', 'Contents', 'MacOS', 'claude'), join(root, v, h, exe)]) if (ok(p)) return p
+      }
+    }
+  }
+  // 編輯器擴充套件
+  for (const editor of ['.vscode', '.vscode-insiders', '.cursor', '.windsurf']) {
+    const dir = join(home, editor, 'extensions')
+    for (const e of newestFirst(ls(dir).filter((n) => n.startsWith('anthropic.claude-code-')))) {
+      const p = join(dir, e, 'resources', 'native-binary', exe)
+      if (ok(p)) return p
     }
   }
   return null

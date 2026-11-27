@@ -19,6 +19,9 @@
 | 改一下再送 | `npx ai-team-kit revise <編號> <要改哪裡>` |
 | 幫我做…（一件工作、一個功能） | `npx ai-team-kit ask "<他說的事>"`；之後 `npx ai-team-kit asks` 看結果 |
 | 下班／上班 | `npx ai-team-kit stop`／`npx ai-team-kit start --background` |
+| 打開儀表板／網頁 | `npx ai-team-kit dashboard`（會用瀏覽器打開帶通行碼的完整網址） |
+| 檢查一下／有沒有問題 | `npx ai-team-kit doctor` |
+| 更新 AI 團隊 | `npx ai-team-kit update`（換到最新版、重新上班） |
 | 想在手機收通知 | 請他跟 Telegram 的 @BotFather 要 token → `npx ai-team-kit telegram setup --token <token>` → 重新上班 |
 
 - **同意、駁回只照使用者明確說的做**，不要替他決定；編號對不上就先列出來問。
