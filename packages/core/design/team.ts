@@ -21,6 +21,8 @@ import { isDecider } from '../owner/deciders'
 import type { Json } from '../store/types'
 import { normalizeRenderInput, type RenderInput } from './layout'
 import { svgRenderer, type DesignRenderer } from './render'
+import { tr } from '../i18n'
+import { M } from './messages'
 import {
   designRuleHits, designRulesText, directionProblems, directionsSystem, parseJsonObject, reviewSystem,
   type BrandConfig, type DesignDirection, type DesignKind,
@@ -50,6 +52,8 @@ export function registerDesignTeam(o: DesignTeamOptions) {
   const core = o.core
   const store = core.store
   const render = o.renderer ?? svgRenderer
+  const locale = core.project.locale
+  const t = tr(M, locale)
 
   async function ai(agentId: string, purpose: string, system: string, user: string): Promise<string | null> {
     if (!o.runner) return null
@@ -73,31 +77,31 @@ export function registerDesignTeam(o: DesignTeamOptions) {
   async function review(input: DesignReviewInput, agentId = 'design_lead'): Promise<DesignReviewResult> {
     const brand = await brandNow()
     const texts = (input.texts ?? []).map(String)
-    const ruleHits = designRuleHits(brand, [input.title, ...texts, input.content], { code: input.code })
+    const ruleHits = designRuleHits(brand, [input.title, ...texts, input.content], { code: input.code }, locale)
     const hasBody = texts.length > 0 || !!input.content?.trim() || (input.image_urls?.length ?? 0) > 0 || !!input.code?.trim()
-    if (!hasBody) throw new Error('沒有要審的東西（文字、規格、圖片網址或程式至少給一樣）')
+    if (!hasBody) throw new Error(t('nothingToReview'))
     const body = [
-      `審查類型：${input.kind ?? 'visual'}`, `名稱：${input.title}`, input.context ? `背景：${input.context.slice(0, 1500)}` : '',
-      texts.length ? `要給客人看的字：\n${texts.map((t) => `- ${t.slice(0, 400)}`).join('\n')}` : '',
-      input.content ? `規格／說明：\n${input.content.slice(0, 6000)}` : '',
-      input.code ? `相關程式片段：\n${input.code.slice(0, 4000)}` : '',
-      (input.image_urls ?? []).length ? `附圖：${(input.image_urls ?? []).slice(0, 4).join('、')}` : '',
-      ruleHits.length ? `規則檢查已經抓到（一定要列進 issues）：\n${ruleHits.map((h) => `- ${h}`).join('\n')}` : '',
+      t('rvKind', { kind: input.kind ?? 'visual' }), t('rvTitle', { title: input.title }), input.context ? t('rvContext', { s: input.context.slice(0, 1500) }) : '',
+      texts.length ? t('rvTexts', { s: texts.map((x) => `- ${x.slice(0, 400)}`).join('\n') }) : '',
+      input.content ? t('rvContent', { s: input.content.slice(0, 6000) }) : '',
+      input.code ? t('rvCode', { s: input.code.slice(0, 4000) }) : '',
+      (input.image_urls ?? []).length ? t('rvImages', { s: (input.image_urls ?? []).slice(0, 4).join(t('listSep')) }) : '',
+      ruleHits.length ? t('rvHits', { s: ruleHits.map((h) => `- ${h}`).join('\n') }) : '',
     ].filter(Boolean).join('\n\n')
-    const raw = await ai(agentId, 'team:design:review', reviewSystem(brand), body)
+    const raw = await ai(agentId, 'team:design:review', reviewSystem(brand, locale), body)
     const j = raw ? parseJsonObject<{ verdict?: string; score?: number; issues?: DesignIssue[]; summary?: string }>(raw) : null
     const issues = (Array.isArray(j?.issues) ? j!.issues : []).filter((x) => x && x.problem).map((x) => ({ where: String(x.where ?? ''), problem: String(x.problem), fix: String(x.fix ?? '') })).slice(0, 12)
-    for (const h of ruleHits) if (!issues.some((x) => x.problem.includes(h.slice(0, 6)))) issues.unshift({ where: '規則檢查', problem: h, fix: '照規則改掉' })
+    for (const h of ruleHits) if (!issues.some((x) => x.problem.includes(h.slice(0, 6)))) issues.unshift({ where: t('ruleWhere'), problem: h, fix: t('ruleFix') })
     const verdict: 'pass' | 'revise' = ruleHits.length || (j ? j.verdict !== 'pass' : false) ? 'revise' : 'pass'
     return {
       verdict, score: Math.max(1, Math.min(5, Math.round(Number(j?.score) || (verdict === 'pass' ? 4 : 2)))), issues,
-      summary: String(j?.summary ?? (ruleHits.length ? '規則沒過，照規則改' : j ? '' : '只做了規則檢查（沒有接 AI）')).slice(0, 120), rule_hits: ruleHits, ai: !!j,
+      summary: String(j?.summary ?? (ruleHits.length ? t('sumRuleFail') : j ? '' : t('sumRuleOnly'))).slice(0, 120), rule_hits: ruleHits, ai: !!j,
     }
   }
 
   core.registerAction<DesignReviewInput, DesignReviewResult>('design_review', { ownerType: null,
     run: (i, ctx) => review(i, ctx.agentId),
-    summarize: (i) => `設計審查：${i.title}`.slice(0, 200),
+    summarize: (i) => t('sumReview', { title: i.title }).slice(0, 200),
   })
 
   core.registerAction<{ need?: string }, { directions: DesignDirection[] }>('propose_directions', { ownerType: null,
@@ -106,60 +110,60 @@ export function registerDesignTeam(o: DesignTeamOptions) {
       const prev = o.previousDirections ?? []
       let feedback = ''
       for (let round = 0; round < 2; round++) {
-        const raw = await ai(ctx.agentId, 'team:design:directions', directionsSystem(brand, prev), `${i.need ?? `「${brand.name}」要定設計方向`}${feedback ? `\n\n上一版沒過：${feedback}。照這些改。` : ''}`)
-        if (!raw) throw new Error('要提設計方向但這個專案沒有接 AI（AiRunner）')
+        const raw = await ai(ctx.agentId, 'team:design:directions', directionsSystem(brand, prev, locale), `${i.need ?? t('needDirections', { name: brand.name })}${feedback ? t('lastFailed', { s: feedback }) : ''}`)
+        if (!raw) throw new Error(t('noAiDirections'))
         const dirs = (parseJsonObject<{ directions?: DesignDirection[] }>(raw)?.directions ?? []).map((d) => ({
           name: String(d.name ?? '').slice(0, 40), fonts: String(d.fonts ?? ''), colors: String(d.colors ?? ''), layout: String(d.layout ?? ''),
           imagery: String(d.imagery ?? ''), summary: String(d.summary ?? '').slice(0, 200), ...(d as { homepage?: string }).homepage ? { homepage: String((d as { homepage?: string }).homepage).slice(0, 800) } : {},
         }))
-        const problems = directionProblems(dirs, prev)
-        if (problems.length) { feedback = problems.join('；'); continue }
+        const problems = directionProblems(dirs, prev, locale)
+        if (problems.length) { feedback = problems.join(t('problemSep')); continue }
         await store.setSetting('design_lead', 'directions', toJson(dirs), ctx.agentId, ctx.taskId)
         return { directions: dirs }
       }
-      throw new Error(`設計方向兩次都沒過：${feedback}`)
+      throw new Error(t('directionsFailed', { s: feedback }))
     },
-    summarize: () => '提出至少三個不同的設計方向給老闆選',
+    summarize: () => t('sumDirections'),
   })
 
   core.registerAction<{ need: string; title?: string }, Record<string, unknown>>('design_brief', { ownerType: null,
     run: async (i, ctx) => {
       const brand = await brandNow()
-      const raw = await ai(ctx.agentId, 'team:design:brief', `你是「${brand.name}」的視覺設計師，把素材需求寫成可以直接照做的規格。\n${designRulesText(brand)}\n優先零成本：程式模板、品牌素材、商品原圖；要付費生圖的 needs_paid=true（會先送預算與老闆）。\n只回 JSON：{"title":"","assets":[{"name":"","size":"寬×高","layout":"","copy":[""],"colors":"","source":"","method":"template|brand|official_image|paid"}],"notes":[],"needs_paid":false,"paid_reason":""}`, i.need)
-      if (!raw) throw new Error('沒有接 AI（AiRunner）')
+      const raw = await ai(ctx.agentId, 'team:design:brief', t('briefSystem', { name: brand.name, rules: designRulesText(brand, locale) }), i.need)
+      if (!raw) throw new Error(t('noAi'))
       const j = parseJsonObject<Record<string, unknown>>(raw)
-      if (!j) throw new Error('素材規格解析不了')
+      if (!j) throw new Error(t('briefParse'))
       const copy = ((j.assets as { copy?: string[] }[] | undefined) ?? []).flatMap((a) => a.copy ?? [])
-      return { ...j, rule_hits: designRuleHits(brand, copy) }
+      return { ...j, rule_hits: designRuleHits(brand, copy, {}, locale) }
     },
-    summarize: (i) => `素材規格：${i.title ?? i.need}`.slice(0, 200),
+    summarize: (i) => t('sumBrief', { s: i.title ?? i.need }).slice(0, 200),
   })
 
   core.registerAction<{ need: string; title?: string }, Record<string, unknown>>('write_ui_spec', { ownerType: null,
     run: async (i, ctx) => {
       const brand = await brandNow()
-      const raw = await ai(ctx.agentId, 'team:design:spec', `你是「${brand.name}」的 UX 設計師，把需求寫成給工程師照做的介面規格（入口、線框、流程、各種狀態、手機／桌機、深色模式、文案、做完標準）。元件從 shadcn/ui 起步，電商從 Medusa Next.js 範本或 Next.js Commerce 起步。\n${designRulesText(brand)}\n只回 JSON：{"title":"","entry":"","wireframe":[{"area":"","content":""}],"flow":[],"states":[{"state":"","shows":""}],"devices":{"mobile":"","desktop":""},"dark_mode":"","copy":[],"done_when":[],"suggestions":[]}`, i.need)
-      if (!raw) throw new Error('沒有接 AI（AiRunner）')
+      const raw = await ai(ctx.agentId, 'team:design:spec', t('specSystem', { name: brand.name, rules: designRulesText(brand, locale) }), i.need)
+      if (!raw) throw new Error(t('noAi'))
       const j = parseJsonObject<Record<string, unknown>>(raw)
-      if (!j) throw new Error('介面規格解析不了')
-      return { ...j, rule_hits: designRuleHits(brand, (j.copy as string[] | undefined) ?? []) }
+      if (!j) throw new Error(t('specParse'))
+      return { ...j, rule_hits: designRuleHits(brand, (j.copy as string[] | undefined) ?? [], {}, locale) }
     },
-    summarize: (i) => `介面規格：${i.title ?? i.need}`.slice(0, 200),
+    summarize: (i) => t('sumSpec', { s: i.title ?? i.need }).slice(0, 200),
   })
 
   core.registerAction<RenderInput & { title: string }, { asset_id: number; status: 'approved' | 'revise'; review: DesignReviewResult; redrawn: boolean }>('render_design', { ownerType: null,
     run: async (i, ctx) => {
       const brand = await brandNow()
       const draw = async (inp: RenderInput) => {
-        const spec = normalizeRenderInput(brand, inp)
+        const spec = normalizeRenderInput(brand, inp, locale)
         const img = await render(spec, brand)
-        const r = await review({ kind: 'visual', title: spec.title, texts: [spec.title, spec.subtitle, spec.kicker, spec.cta, spec.period, ...spec.body].filter(Boolean), content: `模板 ${spec.template}（${spec.w}×${spec.h}），配色 ${spec.style}` })
+        const r = await review({ kind: 'visual', title: spec.title, texts: [spec.title, spec.subtitle, spec.kicker, spec.cta, spec.period, ...spec.body].filter(Boolean), content: t('renderContent', { template: spec.template, w: spec.w, h: spec.h, style: spec.style }) })
         return { spec, img, r }
       }
       let { spec, img, r } = await draw(i)
       let redrawn = false
       if (r.verdict === 'revise' && o.runner) {
-        const raw = await ai(ctx.agentId, 'team:design:redraw', `你是「${brand.name}」的視覺設計師。照審查意見改圖上的字（一行一句、要短）。只回 JSON：{"title":"","subtitle":"","kicker":"","body":[],"cta":""}`, `原本：${JSON.stringify({ title: spec.title, subtitle: spec.subtitle, kicker: spec.kicker, body: spec.body, cta: spec.cta })}\n意見：${r.issues.map((x) => `${x.problem}→${x.fix}`).join('；')}`)
+        const raw = await ai(ctx.agentId, 'team:design:redraw', t('redrawSystem', { name: brand.name }), t('redrawUser', { orig: JSON.stringify({ title: spec.title, subtitle: spec.subtitle, kicker: spec.kicker, body: spec.body, cta: spec.cta }), notes: r.issues.map((x) => `${x.problem}→${x.fix}`).join(t('problemSep')) }))
         const fix = raw ? parseJsonObject<RenderInput>(raw) : null
         if (fix?.title) {
           ;({ spec, img, r } = await draw({ ...i, ...fix }))
@@ -173,22 +177,22 @@ export function registerDesignTeam(o: DesignTeamOptions) {
       })
       return { asset_id: id, status, review: r, redrawn }
     },
-    summarize: (i) => `畫素材：${i.title}`.slice(0, 200),
+    summarize: (i) => t('sumRender', { title: i.title }).slice(0, 200),
   })
 
   /** 老闆選定設計方向（只有決定人；用講的選，畫面不放按鈕也行） */
   async function chooseDirection(name: string, by: string): Promise<{ ok: boolean; message: string; direction?: DesignDirection }> {
-    if (!isDecider(core.project.deciders, by)) return { ok: false, message: '只有決定人可以選設計方向' }
+    if (!isDecider(core.project.deciders, by)) return { ok: false, message: t('onlyDecider') }
     const dirs = ((await store.getSetting('design_lead', 'directions'))?.value as unknown as DesignDirection[] | undefined) ?? []
     const d = dirs.find((x) => x.name === name.trim())
-    if (!d) return { ok: false, message: `沒有叫「${name}」的方向（現在提的有：${dirs.map((x) => x.name).join('、') || '還沒提'}）` }
+    if (!d) return { ok: false, message: t('noSuchDirection', { name, list: dirs.map((x) => x.name).join(t('listSep')) }) }
     await store.setSetting('design_lead', 'direction', toJson(d), by)
-    return { ok: true, message: `定案：${d.name}`, direction: d }
+    return { ok: true, message: t('chosen', { name: d.name }), direction: d }
   }
 
   /** 要背景圖的交給本機生圖（訂閱，不花 API 錢）；完成由本機工人打 ai-local complete 回結果 */
   async function queueDesignImage(p: { prompt: string; width: number; height: number; assetId?: number; ref?: string }) {
-    if (p.prompt.trim().length < 10) throw new Error('生圖提示太短')
+    if (p.prompt.trim().length < 10) throw new Error(t('promptTooShort'))
     return store.insertLocalJob({ kind: 'design_image', ref: p.ref ?? null, input: { prompt: p.prompt.slice(0, 2000), width: p.width, height: p.height, asset_id: p.assetId ?? null } })
   }
 

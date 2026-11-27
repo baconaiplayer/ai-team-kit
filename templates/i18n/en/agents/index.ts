@@ -1,0 +1,21 @@
+/** Core team (on duty as soon as the project is set up). Optional roles live in optional/; add one here to turn it on. */
+import coo from './coo'
+import assistant from './assistant'
+import auditor from './auditor'
+import pm from './pm'
+import dev_pm from './dev_pm'
+import ops_pm from './ops_pm'
+import cto from './cto'
+import dev_web from './dev_web'
+import dev_api from './dev_api'
+import qa_web from './qa_web'
+import qa_ops from './qa_ops'
+import sre from './sre'
+import security from './security'
+import compliance from './compliance'
+import budget from './budget'
+import design_lead from './design_lead'
+import ux_designer from './ux_designer'
+import visual_designer from './visual_designer'
+
+export const roles = [coo, assistant, auditor, pm, dev_pm, ops_pm, cto, dev_web, dev_api, qa_web, qa_ops, sre, security, compliance, budget, design_lead, ux_designer, visual_designer]

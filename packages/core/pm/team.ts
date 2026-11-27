@@ -16,16 +16,20 @@ import { toJson } from '../agentCore/core'
 import type { AiGuard } from '../inbox/aiGuard'
 import type { Inbox } from '../inbox/inbox'
 import type { AiRunner, Handler, HandlerCtx, StepOutcome } from '../inbox/types'
-import { CORE_RULES } from '../rules'
+import { tr } from '../i18n'
+import { coreRules } from '../rules'
 import { mondayIn, ymdIn } from '../time'
+import { M } from './messages'
 import {
-  checkPlan, DEFAULT_PLAN_CHECKS, duePeriods, findPmTeamIssues, needsPlanning, parsePmPlan, parseReview, planKey, planTaskKey, PM_PLAN_RULES,
+  checkPlan, defaultPlanChecks, duePeriods, findPmTeamIssues, needsPlanning, parsePmPlan, parseReview, planKey, planTaskKey, PM_PLAN_RULES,
   reviewContext, reviewKey, weekHorizon, type Cadence, type PeriodReview, type PlanCheck, type PlanSlot, type PmLine, type PmPlan,
 } from './plans'
 
 export const PM_PROMPT_PRD_MAX = 6000
 export const PM_OVERDUE_WARN = 10
 export const DEFAULT_DEV_AREAS = ['前台', '後台', 'App', 'AI團隊', '資料庫', '監控', '其他'] as const
+/** 專案 locale 是 en、又沒給 devAreas 時用的範圍 */
+export const DEFAULT_DEV_AREAS_EN = ['Storefront', 'Admin', 'App', 'AI team', 'Database', 'Monitoring', 'Other'] as const
 
 export interface PmTeamOptions {
   inbox: Inbox
@@ -70,7 +74,11 @@ export function registerPmTeam(o: PmTeamOptions) {
   const ids = { pm: o.ids?.pm ?? 'pm', dev_pm: o.ids?.dev_pm ?? 'dev_pm', ops_pm: o.ids?.ops_pm ?? 'ops_pm', cto: o.ids?.cto ?? inbox.ids.cto }
   const rules = o.rules ?? PM_PLAN_RULES
   const read = o.readFile ?? ((p: string) => readFileSync(p, 'utf8'))
-  const devAreas = o.devAreas ?? DEFAULT_DEV_AREAS
+  const locale = core.project.locale
+  const t = tr(M, locale)
+  const listSep = t('listSep')
+  const planChecks = defaultPlanChecks(locale)
+  const devAreas = o.devAreas ?? (locale === 'en' ? DEFAULT_DEV_AREAS_EN : DEFAULT_DEV_AREAS)
   const opsAssignees = o.opsAssignees ?? []
   const safeRead = (p?: string) => {
     if (!p) return ''
@@ -98,28 +106,26 @@ export function registerPmTeam(o: PmTeamOptions) {
   function planPrompt(line: 'dev' | 'ops', slot: PlanSlot, ctx: { prd: string; existing: string; reviews: string; others: string; data: string }) {
     const owners = line === 'dev' ? devAreas : opsAssignees
     return {
-      system: `你是「${core.project.name}」的${line === 'dev' ? '開發 PM' : '運營 PM'}，要寫 ${slot.period}（${slot.date}）這一期的${slot.level === 'full' ? '完整需求' : '粗規劃（主題、目標、預計工作）'}。
-共同規矩：
-${CORE_RULES.map((r) => `- ${r}`).join('\n')}
-規矩：先讀 PRD 與「已經有的」清單，已經有的不要再當新功能；每期至少 1 個原創點子；每件寫預期效果（盡量有數字）；花錢的寫 spend（金額），動到客人的錢或權益的 touches_customers=true（這兩種會先送老闆）。
-${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 id：${owners.join('、') || '（沒有可派的人就留空）'}`}
-只回 JSON：{"theme":"主題（30 字內）","goals":["目標"],"items":[{"title":"一件事","why":"為什麼","owner":"…","size":"S|M|L","detail":"要做什麼${slot.level === 'full' ? '（具體）' : ''}","expected":"預期效果","spend":0,"touches_customers":false}],"ideas":[{"title":"原創點子","why":"為什麼","expected":"預期"}],"prd_updates":["PRD 要改哪一節"]}
-繁體中文、台灣用語、不用 emoji、精簡。`,
+      system: t('planSystem', {
+        project: core.project.name, role: line === 'dev' ? t('roleDevPm') : t('roleOpsPm'), period: slot.period, date: slot.date, full: slot.level === 'full',
+        rules: coreRules(locale).map((r) => `- ${r}`).join('\n'),
+        owners: line === 'dev' ? t('ownersDev', { s: owners.join(locale === 'en' ? ' / ' : '／') }) : t('ownersOps', { s: owners.join(listSep) || t('ownersNone') }),
+      }),
       user: [
-        ctx.prd ? `PRD（節錄）：\n${ctx.prd}` : 'PRD：（還沒有，照專案名稱與已經有的清單規劃，並在 prd_updates 寫要補哪幾節）',
-        ctx.existing ? `已經有、不要再當新功能做：\n${ctx.existing}` : '',
-        ctx.others ? `其他幾期已經排的：\n${ctx.others}` : '',
+        ctx.prd ? t('ctxPrd', { s: ctx.prd }) : t('ctxNoPrd'),
+        ctx.existing ? t('ctxExisting', { s: ctx.existing }) : '',
+        ctx.others ? t('ctxOthers', { s: ctx.others }) : '',
         ctx.reviews,
-        ctx.data ? `數據：\n${ctx.data}` : '',
+        ctx.data ? t('ctxData', { s: ctx.data }) : '',
       ].filter(Boolean).join('\n\n'),
     }
   }
 
   async function callAi(agentId: string, purpose: string, system: string, user: string): Promise<string> {
-    if (!o.runner) throw new Error('這個專案沒有接 AI（AiRunner），PM 規劃先停')
+    if (!o.runner) throw new Error(t('noRunner'))
     if (o.guard) {
       const g = await o.guard.allowed()
-      if (!g.ok) throw new Error(`AI 額度：${g.reason}，等額度恢復再規劃`)
+      if (!g.ok) throw new Error(t('quota', { s: String(g.reason) }))
     }
     let r: Awaited<ReturnType<AiRunner>>
     try {
@@ -138,36 +144,36 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
     const slot: PlanSlot = { ...input, index: 0 }
     const prd = line === 'dev' ? htmlText(safeRead(o.prdPath)).slice(0, PM_PROMPT_PRD_MAX) : htmlText(safeRead(o.prdPath)).slice(0, 2000)
     const existing = safeRead(line === 'dev' ? o.existing?.dev : o.existing?.ops).slice(0, 3000)
-    const others = (await plansOf(agentId)).filter((p) => p.period !== slot.period).map((p) => `${p.period}「${p.theme}」：${p.items.map((i) => i.title).join('、')}`).join('\n')
-    const reviews = reviewContext(await reviewsOf(agentId))
+    const others = (await plansOf(agentId)).filter((p) => p.period !== slot.period).map((p) => t('otherPlan', { p: p.period, theme: p.theme, items: p.items.map((i) => i.title).join(listSep) })).join('\n')
+    const reviews = reviewContext(await reviewsOf(agentId), 2, locale)
     const data = (await o.dataSummary?.(line, {}).catch(() => '')) ?? ''
     const pr = planPrompt(line, slot, { prd, existing, reviews, others, data })
-    const checks = [...DEFAULT_PLAN_CHECKS, ...((line === 'dev' ? o.planChecks?.dev : o.planChecks?.ops) ?? [])]
+    const checks = [...planChecks, ...((line === 'dev' ? o.planChecks?.dev : o.planChecks?.ops) ?? [])]
     let feedback = ''
-    const fixNote = input.note ? `\n\n這一期之前的版本被退回，要改：${input.note.slice(0, 1500)}` : ''
+    const fixNote = input.note ? t('fixNote', { s: input.note.slice(0, 1500) }) : ''
     for (let round = 0; round < 2; round++) {
-      const raw = await callAi(agentId, `team:pm:${agentId}`, pr.system, pr.user + fixNote + (feedback ? `\n\n上一版沒過內容規則：${feedback}。照這些改寫。` : ''))
+      const raw = await callAi(agentId, `team:pm:${agentId}`, pr.system, pr.user + fixNote + (feedback ? t('feedback', { s: feedback }) : ''))
       const plan = parsePmPlan(raw, { line, slot, dataSummary: data, owners: line === 'dev' ? devAreas : opsAssignees })
-      if (!plan) { feedback = '格式不對（要有 theme 與 items）'; continue }
+      if (!plan) { feedback = t('badFormat'); continue }
       plan.rules = rules
-      const problems = checkPlan(plan, checks)
-      if (problems.length) { feedback = problems.join('；'); continue }
+      const problems = checkPlan(plan, checks, locale)
+      if (problems.length) { feedback = problems.join(t('semiSep')); continue }
       plan.created_at = now().toISOString()
       await store.setSetting(agentId, planKey(plan.period), toJson(plan), agentId, taskId)
       return plan
     }
-    throw new Error(`規劃 ${slot.period} 兩次都沒過：${feedback}`)
+    throw new Error(t('planFailed', { p: slot.period, s: feedback }))
   }
 
   // ─────────── 動作 ───────────
 
   core.registerAction<{ period: string; date: string; level: 'full' | 'rough'; note?: string }, PmPlan>('plan_dev_roadmap', { ownerType: null,
     run: (i, ctx) => planLine('dev', i, ctx.taskId),
-    summarize: (i) => `規劃開發 ${i.period}（${i.level === 'full' ? '完整需求' : '粗規劃'}）`,
+    summarize: (i) => t('sumPlanDev', { p: i.period, full: i.level === 'full' }),
   })
   core.registerAction<{ period: string; date: string; level: 'full' | 'rough'; note?: string }, PmPlan>('plan_ops_week', { ownerType: null,
     run: (i, ctx) => planLine('ops', i, ctx.taskId),
-    summarize: (i) => `規劃營運 ${i.period} 這週（${i.level === 'full' ? '完整方案' : '粗規劃'}）`,
+    summarize: (i) => t('sumPlanOps', { p: i.period, full: i.level === 'full' }),
   })
 
   async function dispatchOnce(p: { type: string; assignee: string; key: string; title: string; payload: Record<string, unknown>; createdBy: string; parent: string }) {
@@ -183,22 +189,22 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
 
   core.registerAction<{ period: string; date: string; item: PmPlan['items'][number] }, unknown>('assign_dev_request', { ownerType: null,
     run: async (i, ctx) => dispatchOnce({
-      type: 'dev_request', assignee: ids.cto, key: planTaskKey(i.period, i.item.title), title: `【${i.period}】${i.item.title}`, createdBy: ids.dev_pm, parent: ctx.taskId,
-      payload: { period: i.period, release_date: i.date, item: i.item, flow: '開發 PM 派的需求：照 PRD 做、寫測試、CI 綠才算完成' },
+      type: 'dev_request', assignee: ids.cto, key: planTaskKey(i.period, i.item.title), title: t('devTaskTitle', { p: i.period, s: i.item.title }), createdBy: ids.dev_pm, parent: ctx.taskId,
+      payload: { period: i.period, release_date: i.date, item: i.item, flow: t('devFlow') },
     }),
-    summarize: (i) => `派開發需求：${i.item.title}`,
+    summarize: (i) => t('sumAssignDev', { s: i.item.title }),
     nothingHappened: (r) => !!(r as { skipped?: string }).skipped,
   })
   core.registerAction<{ period: string; date: string; item: PmPlan['items'][number] }, unknown>('assign_ops_task', { ownerType: null,
     run: async (i, ctx) => {
       const to = i.item.owner && core.getRole(i.item.owner) ? i.item.owner : null
-      if (!to) throw new Error(`營運方案「${i.item.title}」沒有可派的員工（${i.item.owner || '空'}）`)
+      if (!to) throw new Error(t('noOpsAssignee', { title: i.item.title, owner: i.item.owner }))
       return dispatchOnce({
-        type: 'ops_action', assignee: to, key: planTaskKey(i.period, i.item.title), title: `【營運 ${i.period}】${i.item.title}`, createdBy: ids.ops_pm, parent: ctx.taskId,
+        type: 'ops_action', assignee: to, key: planTaskKey(i.period, i.item.title), title: t('opsTaskTitle', { p: i.period, s: i.item.title }), createdBy: ids.ops_pm, parent: ctx.taskId,
         payload: { period: i.period, item: i.item, detail: i.item.detail },
       })
     },
-    summarize: (i) => `派營運方案：${i.item.title}`,
+    summarize: (i) => t('sumAssignOps', { s: i.item.title }),
     nothingHappened: (r) => !!(r as { skipped?: string }).skipped,
   })
 
@@ -207,17 +213,17 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
       const agentId = ctx.agentId
       const line = lineOf(agentId)
       const plan = (await store.getSetting(agentId, planKey(i.period)))?.value as unknown as PmPlan | undefined
-      if (!plan) throw new Error(`沒有 ${i.period} 的規劃`)
+      if (!plan) throw new Error(t('noPlan', { s: i.period }))
       const data = (await o.dataSummary?.(line, {}).catch(() => '')) ?? ''
       const raw = await callAi(agentId, `team:pm:review:${agentId}`,
-        `你是「${core.project.name}」的 PM，寫 ${i.period} 這一期的期末回顧：逐件對照預期與實際。只用給你的數據下判斷，沒有數據就 verdict=unknown 並寫缺什麼，不要編數字。只回 JSON：{"summary":"整期結論","items":[{"title":"規劃書裡的標題（原字不改）","expected":"","actual":"","verdict":"hit|partial|miss|unknown","note":""}],"next_actions":["下一期要調整什麼"]}`,
-        `規劃：${JSON.stringify(plan.items.map((x) => ({ title: x.title, expected: x.expected })))}\n數據：${data || '（沒有）'}`)
-      const r = parseReview(raw, { line, period: plan.period, date: plan.date }, plan.items.map((x) => x.title), data, now().toISOString())
-      if (!r) throw new Error('回顧格式不對')
+        t('reviewSystem', { project: core.project.name, p: i.period }),
+        t('reviewUser', { plan: JSON.stringify(plan.items.map((x) => ({ title: x.title, expected: x.expected }))), data: data || t('none') }))
+      const r = parseReview(raw, { line, period: plan.period, date: plan.date }, plan.items.map((x) => x.title), data, now().toISOString(), locale)
+      if (!r) throw new Error(t('badReview'))
       await store.setSetting(agentId, reviewKey(plan.period), toJson(r), agentId, ctx.taskId)
       return r
     },
-    summarize: (i) => `期末回顧 ${i.period}`,
+    summarize: (i) => t('sumReview', { s: i.period }),
   })
 
   core.registerAction<Record<string, never>, { open: number; overdue: number; summary: string; warn: string | null }>('follow_up_tasks', { ownerType: null,
@@ -227,16 +233,16 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
       const by = new Map<string, number>()
       for (const r of late) by.set(r.assignee, (by.get(r.assignee) ?? 0) + 1)
       const top = [...by.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
-      const summary = `進行中 ${rows.length} 件、逾期 ${late.length} 件${top.length ? `（最多：${top.map(([a, n]) => `${a} ${n}`).join('、')}）` : ''}`
-      return { open: rows.length, overdue: late.length, summary, warn: late.length >= PM_OVERDUE_WARN ? `逾期的任務有 ${late.length} 件，營運長會接手，資深產品經理在追。` : null }
+      const summary = t('followSummary', { open: rows.length, late: late.length, top: top.map(([a, n]) => `${a} ${n}`).join(listSep) })
+      return { open: rows.length, overdue: late.length, summary, warn: late.length >= PM_OVERDUE_WARN ? t('overdueWarn', { n: late.length }) : null }
     },
-    summarize: () => '追各員工逾期的任務',
+    summarize: () => t('sumFollow'),
   })
 
   /** 資深產品經理：看兩位 PM 的 4 期、回顧、內容、撞期；有問題派 pm_adjust（同一天同一件只派一次） */
   core.registerAction<Record<string, never>, { issues: ReturnType<typeof findPmTeamIssues>; dispatched: number; summary: string }>('review_pm_team', { ownerType: null,
     run: async (_i, ctx) => {
-      const t = now().getTime()
+      const ts = now().getTime()
       const lines: PmLine[] = []
       const contentProblems: Record<string, string[]> = {}
       for (const line of ['dev', 'ops'] as const) {
@@ -244,25 +250,25 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
         if (!core.getRole(agentId)) continue
         const plans = await plansOf(agentId)
         const reviewed = new Set((await reviewsOf(agentId)).map((r) => r.period))
-        const due = duePeriods(line === 'ops' ? 'week' : 'release', plans, reviewed, t - 86_400_000, 5, o.cadence.releaseAt).map((p) => p.period)
+        const due = duePeriods(line === 'ops' ? 'week' : 'release', plans, reviewed, ts - 86_400_000, 5, o.cadence.releaseAt).map((p) => p.period)
         const expected = horizon(line)
         const exp = new Set(expected.map((e) => e.period))
-        const checks = [...DEFAULT_PLAN_CHECKS, ...((line === 'dev' ? o.planChecks?.dev : o.planChecks?.ops) ?? [])]
-        contentProblems[agentId] = plans.filter((p) => exp.has(p.period)).flatMap((p) => checkPlan(p, checks).map((x) => `${p.period}：${x}`))
-        lines.push({ agentId, label: line === 'dev' ? '開發' : '營運', expected, plans, dueReviews: due, isOps: line === 'ops' })
+        const checks = [...planChecks, ...((line === 'dev' ? o.planChecks?.dev : o.planChecks?.ops) ?? [])]
+        contentProblems[agentId] = plans.filter((p) => exp.has(p.period)).flatMap((p) => checkPlan(p, checks, locale).map((x) => t('rvPeriod', { p: p.period, s: x })))
+        lines.push({ agentId, label: line === 'dev' ? t('lineDev') : t('lineOps'), expected, plans, dueReviews: due, isOps: line === 'ops' })
       }
-      const issues = findPmTeamIssues({ lines, releaseDates: o.cadence.horizon(t).map((s) => s.date), releaseAt: o.cadence.releaseAt, contentProblems })
-      const today = ymdIn(tz, t)
+      const issues = findPmTeamIssues({ lines, releaseDates: o.cadence.horizon(ts).map((s) => s.date), releaseAt: o.cadence.releaseAt, contentProblems, locale })
+      const today = ymdIn(tz, ts)
       let dispatched = 0
       for (const is of issues) {
         const key = `${today}|${is.pm}|${is.kind}`
         if ((await store.listTasks({ type: 'pm_adjust', refType: 'pm_adjust', refId: key, limit: 1 })).length) continue
-        await core.createTask({ createdBy: ids.pm, assignee: is.pm, type: 'pm_adjust', title: `【資深產品經理】${is.text}`.slice(0, 120), payload: { detail: is.text, kind: is.kind, by: ids.pm, parent_task: ctx.taskId }, ref: { type: 'pm_adjust', id: key }, dueHours: 48 })
+        await core.createTask({ createdBy: ids.pm, assignee: is.pm, type: 'pm_adjust', title: t('adjustTitle', { s: is.text }).slice(0, 120), payload: { detail: is.text, kind: is.kind, by: ids.pm, parent_task: ctx.taskId }, ref: { type: 'pm_adjust', id: key }, dueHours: 48 })
         dispatched++
       }
-      return { issues, dispatched, summary: issues.length ? `PM 追蹤：${issues.length} 項要調整（派 ${dispatched} 張）` : 'PM 的 4 期規劃、回顧、內容、時程都正常' }
+      return { issues, dispatched, summary: issues.length ? t('teamIssues', { n: issues.length, d: dispatched }) : t('teamOk') }
     },
-    summarize: () => '追蹤 PM 的規劃、回顧、內容與撞期',
+    summarize: () => t('sumTeam'),
     nothingHappened: (r) => !r.issues.length,
   })
 
@@ -280,7 +286,7 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
     if (retry && !steps.some((s) => s.kind === 'done')) return retry
     const done = steps.filter((s) => s.kind === 'done') as Extract<StepOutcome, { kind: 'done' }>[]
     const bad = steps.filter((s) => s.kind === 'failed' || s.kind === 'retry')
-    return { kind: 'done', summary: `${label}：${done.map((d) => d.summary).join('；').slice(0, 400) || '都已就緒'}${bad.length ? `（${bad.length} 件下次再試）` : ''}` }
+    return { kind: 'done', summary: t('mergeSummary', { label, s: done.map((d) => d.summary).join(t('semiSep')).slice(0, 400), bad: bad.length }) }
   }
 
   /** 補滿一條線的未來 4 期，完整的那幾期逐件派工；花錢或動客人權益的先送決定人（同意＝照原本派） */
@@ -292,10 +298,10 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
       let plan = have
       const need = needsPlanning(have, slot, rules)
       if (need) {
-        const p = await ctx.runAct(line === 'dev' ? 'plan_dev_roadmap' : 'plan_ops_week', { period: slot.period, date: slot.date, level: slot.level }, `${need === 'missing' ? '規劃' : need === 'stale' ? '照新規則重寫' : '細化'} ${slot.period}`)
+        const p = await ctx.runAct(line === 'dev' ? 'plan_dev_roadmap' : 'plan_ops_week', { period: slot.period, date: slot.date, level: slot.level }, `${need === 'missing' ? t('needMissing') : need === 'stale' ? t('needStale') : t('needRefine')} ${slot.period}`)
         if (p.kind !== 'done') { steps.push(p); continue }
         plan = p.result as PmPlan
-        steps.push({ kind: 'done', summary: `${plan.period}「${plan.theme}」${slot.level === 'full' ? '完整' : '粗'} ${plan.items.length} 件`, actionId: p.actionId })
+        steps.push({ kind: 'done', summary: t('planDone', { p: plan.period, theme: plan.theme, full: slot.level === 'full', n: plan.items.length }), actionId: p.actionId })
       }
       if (!plan || slot.level !== 'full' || plan.level !== 'full') continue
       for (const item of plan.items) {
@@ -305,18 +311,19 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
           const pkey = `proposed:${planTaskKey(plan.period, item.title)}`
           if (await store.getSetting(agentId, pkey)) continue // 一件只送一次
           const type = item.spend > 0 ? 'spend' : 'customer_rights'
-          const sent = await ctx.escalate(`${plan.period}「${item.title}」${item.spend > 0 ? `要花約 ${item.spend}（${core.project.currency}）` : '會動到客人的錢或權益'}`, type, { action, input }, {
-            type, title: `${plan.period}「${item.title}」${item.spend > 0 ? `要花約 ${item.spend} ${core.project.currency}` : '會動到客人權益'}`.slice(0, 120),
-            why: `${item.why || '照規劃'}。預期：${item.expected || '（沒寫）'}`.slice(0, 600),
-            effect: `同意後照規劃派工做「${item.title}」；不同意這件就不做，這期其他工作照常。`,
-            scope: `只有 ${plan.period} 的「${item.title}」這一件`, revertible: false,
+          const cost = { n: item.spend, cur: core.project.currency }
+          const sent = await ctx.escalate(t('escProposal', { p: plan.period, title: item.title, s: item.spend > 0 ? t('escSpend', cost) : t('escCustomers') }), type, { action, input }, {
+            type, title: t('escProposal', { p: plan.period, title: item.title, s: item.spend > 0 ? t('escTitleSpend', cost) : t('escTitleCustomers') }).slice(0, 120),
+            why: t('escWhy', { why: item.why, exp: item.expected }).slice(0, 600),
+            effect: t('escEffect', { s: item.title }),
+            scope: t('escScope', { p: plan.period, s: item.title }), revertible: false,
           })
           steps.push(sent)
           // 真的送出去（或已經有出路）才記「送過了」；被擋、要重試的下一場再送
           if (sent.kind !== 'retry' && sent.kind !== 'failed') await store.setSetting(agentId, pkey, { at: now().toISOString(), task: ctx.task.id }, agentId, ctx.task.id)
           continue
         }
-        const r = await ctx.runAct(action, input, `派工：${item.title}`)
+        const r = await ctx.runAct(action, input, t('assignNote', { s: item.title }))
         if (!(r.kind === 'done' && (r.result as { skipped?: string } | undefined)?.skipped)) steps.push(r)
       }
     }
@@ -324,13 +331,13 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
     const plans = await plansOf(agentId)
     const reviewed = new Set((await reviewsOf(agentId)).map((r) => r.period))
     for (const p of duePeriods(line === 'ops' ? 'week' : 'release', plans, reviewed, now().getTime(), undefined, o.cadence.releaseAt)) {
-      steps.push(await ctx.runAct('review_period', { period: p.period }, `期末回顧 ${p.period}`))
+      steps.push(await ctx.runAct('review_period', { period: p.period }, t('sumReview', { s: p.period })))
     }
     return steps
   }
 
-  const devDaily: Handler = async (ctx) => merge(await ensureHorizon(ctx, 'dev'), '開發 PM 每日')
-  const opsDaily: Handler = async (ctx) => merge(await ensureHorizon(ctx, 'ops'), '運營 PM 每日')
+  const devDaily: Handler = async (ctx) => merge(await ensureHorizon(ctx, 'dev'), t('devDaily'))
+  const opsDaily: Handler = async (ctx) => merge(await ensureHorizon(ctx, 'ops'), t('opsDaily'))
   inbox.registerHandler(`${ids.dev_pm}:dev_daily_review`, devDaily)
   inbox.registerHandler(`${ids.dev_pm}:dev_roadmap_plan`, devDaily)
   inbox.registerHandler(`${ids.ops_pm}:ops_daily_review`, opsDaily)
@@ -338,25 +345,25 @@ ${line === 'dev' ? `owner 填範圍：${owners.join('／')}` : `owner 填員工 
   inbox.registerPmRefresher(ids.dev_pm, devDaily)
   inbox.registerPmRefresher(ids.ops_pm, opsDaily)
   inbox.registerHandler(`${ids.pm}:pm_daily_followup`, async (ctx) => {
-    const steps = [await ctx.runAct('follow_up_tasks', {}, '追各員工逾期的任務'), await ctx.runAct('review_pm_team', {}, '追蹤 PM 的規劃、回顧、內容與撞期')]
+    const steps = [await ctx.runAct('follow_up_tasks', {}, t('sumFollow')), await ctx.runAct('review_pm_team', {}, t('sumTeam'))]
     // 交叉審查（registerQuality 登記了 review_output、職位說明書也有這個動作才跑）：上級審開發 PM、運營 PM 的計畫內容
-    if (ctx.role.tools.review_output && core.registry.getAction('review_output')) steps.push(await ctx.runAct('review_output', {}, '審 PM 的計畫內容'))
-    return merge(steps, '資深產品經理每日')
+    if (ctx.role.tools.review_output && core.registry.getAction('review_output')) steps.push(await ctx.runAct('review_output', {}, t('reviewOutput')))
+    return merge(steps, t('pmDaily'))
   })
-  for (const [name, desc] of [['plan_dev_roadmap', '規劃開發的一期'], ['plan_ops_week', '規劃營運的一週'], ['assign_dev_request', '派開發需求給技術長'], ['assign_ops_task', '派營運方案給員工'], ['review_period', '寫一期的期末回顧'], ['follow_up_tasks', '追逾期任務'], ['review_pm_team', '追蹤 PM 的規劃']] as const) {
-    inbox.registerToolSpec(name, { desc, input: '{}', agents: [ids.pm, ids.dev_pm, ids.ops_pm] })
+  for (const name of ['plan_dev_roadmap', 'plan_ops_week', 'assign_dev_request', 'assign_ops_task', 'review_period', 'follow_up_tasks', 'review_pm_team'] as const) {
+    inbox.registerToolSpec(name, { desc: t(`tool_${name}`), input: '{}', agents: [ids.pm, ids.dev_pm, ids.ops_pm] })
   }
 
   /** 排程每天叫一次：每位 PM 每天一張日常、週一另一張規劃（同一天不重開） */
   async function ensureDailyTasks(): Promise<string[]> {
-    const t = now().getTime()
-    const day = ymdIn(tz, t)
-    const isMonday = mondayIn(tz, t) === day
+    const ts = now().getTime()
+    const day = ymdIn(tz, ts)
+    const isMonday = mondayIn(tz, ts) === day
     const want: { agent: string; type: string; title: string }[] = [
-      { agent: ids.pm, type: 'pm_daily_followup', title: '每日：追逾期任務、看 PM 的 4 期規劃' },
-      { agent: ids.dev_pm, type: 'dev_daily_review', title: '每日：補滿未來 4 期開發規劃、派工、回顧' },
-      { agent: ids.ops_pm, type: 'ops_daily_review', title: '每日：補滿未來 4 週營運方案、派工、回顧' },
-      ...(isMonday ? [{ agent: ids.dev_pm, type: 'dev_roadmap_plan', title: '每週一：細化開發路線' }, { agent: ids.ops_pm, type: 'ops_week_plan', title: '每週一：細化營運方案' }] : []),
+      { agent: ids.pm, type: 'pm_daily_followup', title: t('dailyPm') },
+      { agent: ids.dev_pm, type: 'dev_daily_review', title: t('dailyDev') },
+      { agent: ids.ops_pm, type: 'ops_daily_review', title: t('dailyOps') },
+      ...(isMonday ? [{ agent: ids.dev_pm, type: 'dev_roadmap_plan', title: t('weeklyDev') }, { agent: ids.ops_pm, type: 'ops_week_plan', title: t('weeklyOps') }] : []),
     ]
     const made: string[] = []
     for (const w of want) {

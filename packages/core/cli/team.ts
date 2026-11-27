@@ -11,6 +11,8 @@ import type { ActionLevel } from '../agentCore/types'
 import { listPending } from '../owner'
 import { looksLikePii, safeSummary } from '../memory/pure'
 import { meetingOfficeView, type MeetingOfficeView } from '../meeting/kinds'
+import { tr } from '../i18n'
+import { TEAM } from './messages'
 
 export const TEAM_EXPORT_VERSION = 1
 
@@ -32,13 +34,14 @@ export async function exportTeam(core: AgentCore, now = core.now()): Promise<Tea
   const kpi_targets = (await store.listSettings('kpi', 'target:')).map((s) => ({ key: s.key.slice('target:'.length), ...(s.value as { target: number; stretch: number }) })).map((x) => ({ key: x.key, target: Number(x.target), stretch: Number(x.stretch) }))
   const out: TeamExport = { version: TEAM_EXPORT_VERSION, exported_at: now.toISOString(), from: core.project.key, roles, overrides, flags, kpi_targets }
   const text = JSON.stringify(out)
-  if (looksLikePii(text.replace(/"exported_at":"[^"]+"/, ''))) throw new Error('匯出內容看起來有個資，不給')
+  if (looksLikePii(text.replace(/"exported_at":"[^"]+"/, ''))) throw new Error(tr(TEAM, core.project.locale)('pii'))
   return out
 }
 
 /** 匯入：只動這個專案已經有的員工；開關照匯出檔設、等級覆寫照設、KPI 目標照設。回改了什麼 */
 export async function importTeam(core: AgentCore, data: TeamExport, by: string): Promise<{ flags: number; overrides: number; kpi: number; skipped: string[] }> {
-  if (data.version !== TEAM_EXPORT_VERSION) throw new Error(`匯出檔版本 ${data.version} 不認得`)
+  const t = tr(TEAM, core.project.locale)
+  if (data.version !== TEAM_EXPORT_VERSION) throw new Error(t('version', { v: data.version }))
   const store = core.store
   const skipped: string[] = []
   let flags = 0, overrides = 0, kpi = 0
@@ -50,11 +53,11 @@ export async function importTeam(core: AgentCore, data: TeamExport, by: string):
   for (const o of data.overrides) {
     const role = core.getRole(o.agent_id)
     if (!role || !role.tools[o.action] || role.tools[o.action] === 'L0' || !['L1', 'L2', 'L3'].includes(o.level)) { skipped.push(`${o.agent_id}.${o.action}`); continue }
-    await store.setLevelOverride(o.agent_id, o.action, o.level, by, `匯入自 ${data.from}`)
+    await store.setLevelOverride(o.agent_id, o.action, o.level, by, t('importedFrom', { from: data.from }))
     overrides++
   }
   for (const k of data.kpi_targets) {
-    await store.setSetting('kpi', `target:${k.key}`, toJson({ target: k.target, stretch: k.stretch, reason: `匯入自 ${data.from}` }), by)
+    await store.setSetting('kpi', `target:${k.key}`, toJson({ target: k.target, stretch: k.stretch, reason: t('importedFrom', { from: data.from }) }), by)
     kpi++
   }
   return { flags, overrides, kpi, skipped }

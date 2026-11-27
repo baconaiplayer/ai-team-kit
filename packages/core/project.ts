@@ -9,6 +9,7 @@
 import { CORE_RED_LINES } from './agentCore/redLines'
 import { assertActionName } from './agentCore/registry'
 import type { DifficultyRules } from './models'
+import { defineMessages, getLocale, isLocale, tr, type Locale } from './i18n'
 import type { Notify } from './agentCore/types'
 import type { SlaConfig } from './agentCore/sla'
 import type { OwnerTypeResolver } from './owner/gate'
@@ -39,6 +40,8 @@ export interface ProjectConfig {
   flags?: ProjectFlag[]
   /** 時區（今天、這個月怎麼算），預設 Asia/Taipei */
   timezone?: string
+  /** 語言：給老闆的訊息、給 AI 的指示、指令列輸出（zh-TW 預設｜en） */
+  locale?: Locale
   /** 預算幣別（只是標示），預設 TWD */
   currency?: string
   /** 待確認預設有效時數，預設 24 */
@@ -68,27 +71,39 @@ export interface ResolvedProject extends Readonly<Required<Omit<ProjectConfig, '
   readonly ownerTypes: readonly string[]
 }
 
+const M = defineMessages({
+  badKey: { 'zh-TW': (v: { key: string }) => `專案 key 只能小寫英數、底線、連字號（2～40 字）：${v.key}`, en: (v: { key: string }) => `project key may only use lowercase letters, digits, underscores and hyphens (2-40 chars): ${v.key}` },
+  noName: { 'zh-TW': '專案要有 name', en: 'project needs a name' },
+  noDeciders: { 'zh-TW': '專案至少要有一位決定人（deciders）', en: 'project needs at least one decider (deciders)' },
+  badOwnerTypeExtra: { 'zh-TW': (v: { t: string }) => `ownerTypesExtra 只能小寫英數底線：${v.t}`, en: (v: { t: string }) => `ownerTypesExtra may only use lowercase letters, digits and underscores: ${v.t}` },
+  badSchema: { 'zh-TW': (v: { s: string }) => `schema 名稱不合法：${v.s}`, en: (v: { s: string }) => `invalid schema name: ${v.s}` },
+  badTtl: { 'zh-TW': 'approvalTtlHours 要大於 0', en: 'approvalTtlHours must be greater than 0' },
+  dupFlag: { 'zh-TW': (v: { key: string }) => `開關重複：${v.key}`, en: (v: { key: string }) => `duplicate flag: ${v.key}` },
+})
+
 const KEY_RE = /^[a-z][a-z0-9_-]{1,39}$/
 const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/
 
 export function defineProject(c: ProjectConfig): ResolvedProject {
-  if (!KEY_RE.test(c.key ?? '')) throw new Error(`專案 key 只能小寫英數、底線、連字號（2～40 字）：${c.key}`)
-  if (!c.name?.trim()) throw new Error('專案要有 name')
+  const lang: Locale = isLocale(c.locale) ? c.locale : getLocale()
+  const t = tr(M, lang)
+  if (!KEY_RE.test(c.key ?? '')) throw new Error(t('badKey', { key: String(c.key) }))
+  if (!c.name?.trim()) throw new Error(t('noName'))
   const deciders = [...new Set((c.deciders ?? []).map((d) => String(d).trim()).filter(Boolean))]
-  if (!deciders.length) throw new Error('專案至少要有一位決定人（deciders）')
+  if (!deciders.length) throw new Error(t('noDeciders'))
   const ownerTypesExtra = [...new Set(c.ownerTypesExtra ?? [])]
-  for (const t of ownerTypesExtra) if (!/^[a-z][a-z0-9_]*$/.test(t)) throw new Error(`ownerTypesExtra 只能小寫英數底線：${t}`)
+  for (const x of ownerTypesExtra) if (!/^[a-z][a-z0-9_]*$/.test(x)) throw new Error(t('badOwnerTypeExtra', { t: x }))
   const schema = c.schema ?? 'aiteam'
-  if (!SCHEMA_RE.test(schema)) throw new Error(`schema 名稱不合法：${schema}`)
+  if (!SCHEMA_RE.test(schema)) throw new Error(t('badSchema', { s: schema }))
   const ttl = c.approvalTtlHours ?? 24
-  if (!(ttl > 0)) throw new Error('approvalTtlHours 要大於 0')
+  if (!(ttl > 0)) throw new Error(t('badTtl'))
   const redLinesExtra = [...new Set(c.redLinesExtra ?? [])]
-  for (const n of redLinesExtra) assertActionName(n, 'redLinesExtra')
-  for (const n of Object.keys(c.actionOwnerTypes ?? {})) assertActionName(n, 'actionOwnerTypes')
+  for (const n of redLinesExtra) assertActionName(n, 'redLinesExtra', lang)
+  for (const n of Object.keys(c.actionOwnerTypes ?? {})) assertActionName(n, 'actionOwnerTypes', lang)
   const flags = c.flags ?? []
   const seen = new Set<string>()
   for (const f of flags) {
-    if (seen.has(f.key)) throw new Error(`開關重複：${f.key}`)
+    if (seen.has(f.key)) throw new Error(t('dupFlag', { key: f.key }))
     seen.add(f.key)
   }
   return Object.freeze({
@@ -101,6 +116,7 @@ export function defineProject(c: ProjectConfig): ResolvedProject {
     actionOwnerTypes: { ...(c.actionOwnerTypes ?? {}) },
     flags,
     timezone: c.timezone ?? 'Asia/Taipei',
+    locale: isLocale(c.locale) ? c.locale : 'zh-TW',
     currency: c.currency ?? 'TWD',
     approvalTtlHours: ttl,
     approvalExpiredAssignee: c.approvalExpiredAssignee ?? 'coo',

@@ -16,6 +16,8 @@ import type { OwnerAlerts } from '../alerts'
 import { planKey } from '../pm/plans'
 import type { TaskRow } from '../store/types'
 import { ymdIn } from '../time'
+import { tr } from '../i18n'
+import { M } from './messages'
 import { actualStatus, periodsFrom, reconcileRoadmap, parseRoadmap, renderRoadmap, replaceRoadmap, type RoadmapDiff } from './roadmap'
 import {
   SITE_AUTO_RELEASE_FLAG, applyDefer, liveSha, createReleaseRules, makeupDue, normTitle, onRollback, rollbackHits, versionOfDate,
@@ -45,7 +47,9 @@ export interface SiteReleaseOptions {
 export function createSiteRelease(o: SiteReleaseOptions) {
   const core = o.core
   const store = core.store
-  const rules = createReleaseRules(o.config)
+  const locale = core.project.locale
+  const t$ = tr(M, locale)
+  const rules = createReleaseRules(o.config, locale)
   const now = o.now ?? core.now
   const ids = { dev_pm: o.ids?.dev_pm ?? 'dev_pm', cto: o.ids?.cto ?? 'cto', pm: o.ids?.pm ?? 'pm' }
   const AGENT = ids.dev_pm
@@ -100,7 +104,7 @@ export function createSiteRelease(o: SiteReleaseOptions) {
     const pushed = result.push ? p.commits.slice(0, result.push.index + 1).filter((c) => !c.release) : []
     return {
       mode, releaseDate, version, plan: result,
-      devlog: { title: mode === 'release' ? `網站 ${version} 上線` : mode === 'makeup' ? `網站 ${version} 補上線` : '自動修正上線', lines: pushed.map((c) => c.title) },
+      devlog: { title: mode === 'release' ? t$('devlogRelease', { version }) : mode === 'makeup' ? t$('devlogMakeup', { version }) : t$('devlogHotfix'), lines: pushed.map((c) => c.title) },
     }
   }
 
@@ -132,14 +136,14 @@ export function createSiteRelease(o: SiteReleaseOptions) {
     for (const s of r.toSchedule ?? []) for (const id of s.taskIds) {
       const task = await store.getTask(id)
       if (!task || (task.payload as { release_date?: string } | null)?.release_date) continue
-      await store.updateTask(id, { payload: toJson({ ...((task.payload ?? {}) as Record<string, unknown>), release_date: next.date, release_scheduled_reason: `高風險新功能（${s.reasons.join('、') || '判不出來'}），自動排進 ${next.period}` }) })
+      await store.updateTask(id, { payload: toJson({ ...((task.payload ?? {}) as Record<string, unknown>), release_date: next.date, release_scheduled_reason: t$('scheduledReason', { reasons: s.reasons.join(t$('listSep')), period: next.period }) }) })
     }
     if (r.pushedSha && r.high?.length && o.alerts) {
-      await o.alerts.raise({ kind: 'high_risk_deploy', key: `high_risk_deploy:${r.pushedSha.slice(0, 12)}`, title: `高風險修改自動上線了（${r.high.length} 件）`, body: r.high.map((h) => `・${h.title}（${h.reasons.join('、') || '高風險'}）：${h.files.slice(0, 4).join('、')}`).join('\n').slice(0, 1500), meta: { sha: r.pushedSha } }).catch(() => undefined)
+      await o.alerts.raise({ kind: 'high_risk_deploy', key: `high_risk_deploy:${r.pushedSha.slice(0, 12)}`, title: t$('highTitle', { n: r.high.length }), body: r.high.map((h) => t$('highLine', { title: h.title, reasons: h.reasons.join(t$('listSep')), files: h.files.slice(0, 4).join(t$('listSep')) })).join('\n').slice(0, 1500), meta: { sha: r.pushedSha } }).catch(() => undefined)
     }
     let promoted: string[] = []
     if (r.pushedSha && r.mode === 'makeup' && o.deployer?.promote) promoted = (await o.deployer.promote(r.pushedSha).catch(() => ({ ok: false, promoted: [] as string[] }))).promoted ?? []
-    await work(r.pushedSha ? `${r.mode === 'release' ? '上線日推版' : r.mode === 'makeup' ? '退版後補上線' : '自動修正上線'}：${r.include.length} 件${r.defer.length ? `、延期 ${r.defer.length} 件` : ''}` : r.error ? `這次沒推成：${r.error}` : `這次沒有推${r.defer.length ? `，延期 ${r.defer.length} 件` : ''}`, { mode: r.mode, sha: r.pushedSha, defer: r.defer.length, promoted })
+    await work(r.pushedSha ? t$('workPushed', { what: t$(r.mode === 'release' ? 'workRelease' : r.mode === 'makeup' ? 'workMakeup' : 'workHotfix'), n: r.include.length, d: r.defer.length }) : r.error ? t$('workFailed', { error: r.error }) : t$('workNothing', { d: r.defer.length }), { mode: r.mode, sha: r.pushedSha, defer: r.defer.length, promoted })
     return { ok: true, promoted }
   }
 
@@ -151,7 +155,7 @@ export function createSiteRelease(o: SiteReleaseOptions) {
     if (!cur) return
     const nxt = ((await store.getSetting(AGENT, toKey))?.value as unknown as PlanLike | undefined) ?? null
     const itemTitle = cur.items.find((x) => title.includes(String(x.title)) || normTitle(String(x.title)) === normTitle(title.replace(/^【[^】]*】/, '')))?.title ?? title.replace(/^【[^】]*】/, '')
-    const moved = applyDefer(cur, nxt, { period: versionOfDate(to), date: to }, String(itemTitle), reason, AGENT, at)
+    const moved = applyDefer(cur, nxt, { period: versionOfDate(to), date: to }, String(itemTitle), reason, AGENT, at, locale)
     await store.setSetting(AGENT, fromKey, toJson(moved.cur), AGENT)
     await store.setSetting(AGENT, toKey, toJson(moved.next), AGENT)
   }
@@ -173,20 +177,20 @@ export function createSiteRelease(o: SiteReleaseOptions) {
       const note = rows.find((x) => x.rollback_status === 'done' && x.commit_sha && live?.startsWith(x.commit_sha.slice(0, 12)))?.note ?? null
       await saveRelease({ ...r.rec, rollback_note: note })
       const { id } = await core.createTask({
-        createdBy: AGENT, assignee: ids.cto, type: 'deploy_regression', title: `${rec.version} 上線後被自動退回：找原因、加測試、修好`, ref: { type: 'release', id: rec.version }, start: true, dueHours: 24,
-        payload: { detail: `這期上線的：${rec.include.map((x) => x.title).join('、') || '（沒有排程項目）'}。找出是哪一件造成的（寫進 culprits），先加一個會抓到這個問題的測試，再修好；修好後 24～48 小時內自動補上線，不用問老闆。${note ? `\n退版原因：${note}` : ''}`, version: rec.version, include: rec.include, culprits: [] },
+        createdBy: AGENT, assignee: ids.cto, type: 'deploy_regression', title: t$('regressionTitle', { version: rec.version }), ref: { type: 'release', id: rec.version }, start: true, dueHours: 24,
+        payload: { detail: t$('regressionDetail', { items: rec.include.map((x) => x.title).join(t$('listSep')), note }), version: rec.version, include: rec.include, culprits: [] },
       })
       out.push(id)
       for (const tid of r.rethink) {
         const task = await store.getTask(tid)
-        await core.createTask({ createdBy: AGENT, assignee: ids.pm, type: 'release_rethink', title: `「${task?.title ?? tid}」退版兩次：跟技術長重新檢討做法`, parentTaskId: tid, payload: { detail: '同一件退兩次了：換個做法（拆小、先關開關上線、補測試），照樣自動重試，不用問老闆。', task: tid } })
+        await core.createTask({ createdBy: AGENT, assignee: ids.pm, type: 'release_rethink', title: t$('rethinkTitle', { title: task?.title ?? tid }), parentTaskId: tid, payload: { detail: t$('rethinkDetail'), task: tid } })
       }
       const next = rules.after(rec.date)
       for (const tid of r.pause) {
         const task = await store.getTask(tid)
-        if (task) await store.updateTask(tid, { payload: toJson({ ...((task.payload ?? {}) as Record<string, unknown>), release_paused: true, release_date: next, defer_reason: '退版三次，暫停、排進下一個上線日重新規劃' }) })
+        if (task) await store.updateTask(tid, { payload: toJson({ ...((task.payload ?? {}) as Record<string, unknown>), release_paused: true, release_date: next, defer_reason: t$('pauseReason') }) })
       }
-      await work(`${rec.version} 被自動退回，開退版單給技術長`, { version: rec.version, rethink: r.rethink.length, pause: r.pause.length })
+      await work(t$('workRollback', { version: rec.version }), { version: rec.version, rethink: r.rethink.length, pause: r.pause.length })
     }
     await store.setSetting(AGENT, 'release_rollback_counts', toJson(c), AGENT)
     return { regressions: out }
@@ -201,23 +205,23 @@ export function createSiteRelease(o: SiteReleaseOptions) {
     const tasks = await store.listTasks({ types: o.config.scheduledTaskTypes ?? ['dev_request'], limit: 1000 })
     const actual = actualStatus({ tasks: tasks.map((x) => ({ id: x.id, status: x.status, ref_id: x.ref_id, payload: x.payload as Record<string, unknown> | null })), releases: recs })
     const recOf = new Map(recs.map((r) => [r.version, r]))
-    const periods = periodsFrom({ plans, actual, since, periodStatus: (period) => { const r = recOf.get(period); return r?.status === 'rolled_back' ? 'rolled_back' : r && r.status !== 'nothing' ? 'released' : 'planned' } })
-    const inner = renderRoadmap({ heading: p.heading ?? '開發路線', note: p.note ?? `每 ${rules.days} 天一個上線日`, periods, generatedAt: now().toISOString(), hour: `${String(rules.hour).padStart(2, '0')}:00` })
-    return replaceRoadmap(html, inner)
+    const periods = periodsFrom({ plans, actual, since, periodStatus: (period) => { const r = recOf.get(period); return r?.status === 'rolled_back' ? 'rolled_back' : r && r.status !== 'nothing' ? 'released' : 'planned' } }, locale)
+    const inner = renderRoadmap({ heading: p.heading ?? t$('roadmapHeading'), note: p.note ?? t$('roadmapNote', { days: rules.days }), periods, generatedAt: now().toISOString(), hour: `${String(rules.hour).padStart(2, '0')}:00` }, locale)
+    return replaceRoadmap(html, inner, locale)
   }
 
   /** 資深產品經理每天對帳：PRD 路線 vs 排程 vs 實際 */
   async function reconcile(html: string, p: { generatedAt?: string; sinceDays?: number } = {}): Promise<RoadmapDiff[]> {
     const t = now().getTime()
     const parsed = parseRoadmap(html)
-    const genAt = p.generatedAt ?? (html.match(/自動產生 (\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1]?.replace(' ', 'T') ?? new Date(0).toISOString())
+    const genAt = p.generatedAt ?? (html.match(/(?:自動產生|auto-generated) (\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1]?.replace(' ', 'T') ?? new Date(0).toISOString())
     const plans = (await store.listSettings(AGENT, 'plan:')).map((s) => s.value as unknown as { period: string; date: string; items: { title: string }[] }).filter((x) => x?.period)
     const tasks = await store.listTasks({ types: o.config.scheduledTaskTypes ?? ['dev_request'], limit: 1000 })
     const actual = actualStatus({ tasks: tasks.map((x) => ({ id: x.id, status: x.status, ref_id: x.ref_id })), releases: await readReleases() })
-    return reconcileRoadmap({ prd: parsed ? { ...parsed, generatedAt: genAt } : null, plans: plans.map((x) => ({ ...x, items: x.items ?? [] })), actual, since: ymdIn(rules.tz, t - (p.sinceDays ?? 30) * 86_400_000), now: t })
+    return reconcileRoadmap({ prd: parsed ? { ...parsed, generatedAt: genAt } : null, plans: plans.map((x) => ({ ...x, items: x.items ?? [] })), actual, since: ymdIn(rules.tz, t - (p.sinceDays ?? 30) * 86_400_000), now: t }, locale)
   }
 
-  return { rules, status, plan, report, rollbacks, writeRoadmap, reconcile, readReleases }
+  return { locale, rules, status, plan, report, rollbacks, writeRoadmap, reconcile, readReleases }
 }
 
 export type SiteRelease = ReturnType<typeof createSiteRelease>
@@ -234,7 +238,7 @@ export async function handleSiteRelease(req: { headers: Record<string, string | 
       case 'report': return { status: 200, body: await d.release.report(b as unknown as Parameters<SiteRelease['report']>[0]) }
       case 'prd': return { status: 200, body: { html: await d.release.writeRoadmap(String(b.html ?? '')) } }
       case 'rollbacks': return { status: 200, body: await d.release.rollbacks(Array.isArray(b.rows) ? (b.rows as Parameters<SiteRelease['rollbacks']>[0]) : []) }
-      default: return { status: 400, body: { error: 'action 要是 status｜plan｜report｜prd｜rollbacks' } }
+      default: return { status: 400, body: { error: tr(M, d.release.locale ?? 'zh-TW')('badAction') } }
     }
   } catch (e) {
     return { status: 500, body: { error: (e as Error).message.slice(0, 300) } }

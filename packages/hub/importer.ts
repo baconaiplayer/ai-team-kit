@@ -10,6 +10,8 @@
 import pg from 'pg'
 import type { Hub } from './service'
 import { KEY_RE, USERNAME_RE, normalizeUsername } from './rules'
+import { getLocale, tr, type Locale } from '../core/i18n'
+import { HUB_DEV, HUB_IMPORT } from './messages'
 
 export interface ImportConfig {
   /** 讀來源資料庫的環境變數名（連線字串不寫進檔案） */
@@ -50,7 +52,8 @@ export interface SourceRows {
 }
 
 /** 純函式：來源列 → 匯入檔（測試直接打） */
-export function buildImportFile(rows: SourceRows, cfg: ImportConfig, env: Record<string, string | undefined>, now = new Date()): ImportFile {
+export function buildImportFile(rows: SourceRows, cfg: ImportConfig, env: Record<string, string | undefined>, now = new Date(), locale: Locale = 'zh-TW'): ImportFile {
+  const t = tr(HUB_IMPORT, locale)
   const notes: string[] = []
   const wanted = list(env[cfg.accountsEnv])
   const floors = rows.floors
@@ -68,9 +71,9 @@ export function buildImportFile(rows: SourceRows, cfg: ImportConfig, env: Record
   const accounts: ImportFile['accounts'] = []
   for (const u of wanted) {
     const a = rows.accounts.find((r) => normalizeUsername(r.username) === u)
-    if (!a) { notes.push(`來源找不到帳號：${u}`); continue }
-    if (!USERNAME_RE.test(u)) { notes.push(`帳號格式 hub 不收：${u}`); continue }
-    if (a.status && a.status !== 'active') { notes.push(`來源帳號不是啟用中：${u}（照樣匯入，hub 那邊是啟用）`) }
+    if (!a) { notes.push(t('noSourceAccount', { u })); continue }
+    if (!USERNAME_RE.test(u)) { notes.push(t('usernameRejected', { u })); continue }
+    if (a.status && a.status !== 'active') { notes.push(t('sourceInactive', { u })) }
     byId.set(String(a.id), u)
     accounts.push({ username: u, nickname: a.nickname ? String(a.nickname).slice(0, 30) : null, is_super: cfg.superRoles.includes(String(a.role ?? '')), floors: [] })
   }
@@ -87,15 +90,15 @@ export function buildImportFile(rows: SourceRows, cfg: ImportConfig, env: Record
       if (us.length) deciders[t] = [...new Set([...(deciders[t] ?? []), ...us])]
     }
   }
-  if (!wanted.length) notes.push(`沒有要帶的帳號（設 ${cfg.accountsEnv}）`)
+  if (!wanted.length) notes.push(t('noAccounts', { env: cfg.accountsEnv }))
   return { version: 1, generated_at: now.toISOString(), floors, projects, accounts, deciders, notes }
 }
 
 /** 讀來源（只讀交易，結束一律 ROLLBACK） */
 export async function readSource(cfg: ImportConfig, env: Record<string, string | undefined> = process.env): Promise<SourceRows> {
-  for (const t of [cfg.floorsTable, cfg.accessTable, cfg.accountsTable, cfg.rolesTable]) if (!TABLE_RE.test(t)) throw new Error(`表名不合法：${t}`)
+  for (const t of [cfg.floorsTable, cfg.accessTable, cfg.accountsTable, cfg.rolesTable]) if (!TABLE_RE.test(t)) throw new Error(tr(HUB_DEV, getLocale(env))('tableBad', { t }))
   const url = env[cfg.sourceDatabaseUrlEnv]
-  if (!url) throw new Error(`要設 ${cfg.sourceDatabaseUrlEnv}（來源資料庫連線，只讀）`)
+  if (!url) throw new Error(tr(HUB_DEV, getLocale(env))('needSourceUrl', { env: cfg.sourceDatabaseUrlEnv }))
   const client = new pg.Client({ connectionString: url })
   await client.connect()
   try {
@@ -115,23 +118,24 @@ export async function readSource(cfg: ImportConfig, env: Record<string, string |
 }
 
 /** 把匯入檔寫進 hub（--apply 才呼叫）。帳號沒有密碼，回每人的一次性設定連結（只顯示這一次） */
-export async function applyImport(hub: Hub, file: ImportFile, by = 'system:import') {
+export async function applyImport(hub: Hub, file: ImportFile, by = 'system:import', locale: Locale = 'zh-TW') {
+  const t = tr(HUB_IMPORT, locale)
   const store = hub.store
   const out = { projects: [] as string[], floors: [] as string[], accounts: [] as { username: string; setup_url: string | null; setup_token: string; expires_at: string }[], skipped: [] as string[], floor_secrets: {} as Record<string, string> }
   for (const p of file.projects) {
-    if (await store.getProject(p.key)) { out.skipped.push(`專案已經有：${p.key}`); continue }
+    if (await store.getProject(p.key)) { out.skipped.push(t('projectExists', { k: p.key })); continue }
     // 產生那個專案自己的樓層金鑰（只回這一次）；樓層在下面照匯入檔建
     out.floor_secrets[p.key] = await hub.addProject({ key: p.key, name: p.name, endpoint: p.endpoint, source: 'import' })
     out.projects.push(p.key)
   }
   for (const f of [...file.floors].sort((a, b) => b.floor_no - a.floor_no)) {
-    if (await store.getFloor(f.key)) { out.skipped.push(`樓層已經有：${f.key}`); continue }
+    if (await store.getFloor(f.key)) { out.skipped.push(t('floorExists', { k: f.key })); continue }
     await store.insertFloor(f)
     out.floors.push(f.key)
   }
   for (const a of file.accounts) {
     let acc = await store.getAccountByUsername(a.username)
-    if (acc) out.skipped.push(`帳號已經有：${a.username}`)
+    if (acc) out.skipped.push(t('accountExists', { k: a.username }))
     else acc = await store.insertAccount({ username: a.username, nickname: a.nickname, password_hash: null, is_super: a.is_super, status: 'active', source: 'import' })
     for (const fk of a.floors) if (await store.getFloor(fk)) await store.setAccess(acc.id, fk, true)
     if (!acc.password_hash) {

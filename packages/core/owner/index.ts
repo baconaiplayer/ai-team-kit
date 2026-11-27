@@ -7,6 +7,8 @@ import type { AgentCore } from '../agentCore/core'
 import type { ApprovalRow } from '../store/types'
 import { isDecider } from './deciders'
 import { validateDecisionMeta, type DecisionType } from './text'
+import { tr } from '../i18n'
+import { M } from './messages'
 
 export * from './text'
 export * from './gate'
@@ -37,7 +39,7 @@ export interface DecideResult {
 }
 
 export function fromApprovalRow(core: Pick<AgentCore, 'getRole' | 'project'>, r: ApprovalRow): OwnerDecision | null {
-  const v = validateDecisionMeta((r.input as { decision?: never } | null)?.decision, core.project.ownerTypes)
+  const v = validateDecisionMeta((r.input as { decision?: never } | null)?.decision, core.project.ownerTypes, core.project.locale)
   if (!v.ok || v.meta.type === 'other') return null
   const role = core.getRole(r.agent_id)
   return {
@@ -56,34 +58,35 @@ export async function listPending(core: AgentCore): Promise<OwnerDecision[]> {
 
 /** 會議外的決定：任何一位決定人按了就生效 */
 export async function decide(core: AgentCore, id: string, action: DecideAction, note: string, by: string): Promise<DecideResult> {
-  if (!isDecider(core.project.deciders, by)) return { ok: false, executed: false, message: '只有決定人可以決定' }
+  const t = tr(M, core.project.locale)
+  if (!isDecider(core.project.deciders, by)) return { ok: false, executed: false, message: t('onlyDecider') }
   const reason = note.trim()
-  if (action === 'revise' && !reason) return { ok: false, executed: false, message: '退回修改要寫哪裡要改' }
+  if (action === 'revise' && !reason) return { ok: false, executed: false, message: t('reviseNeedsNote') }
   const ap = await core.store.getApproval(id)
-  if (!ap || !fromApprovalRow(core, ap)) return { ok: false, executed: false, message: '找不到這件待確認，或它沒有白話說明' }
+  if (!ap || !fromApprovalRow(core, ap)) return { ok: false, executed: false, message: t('notFoundOrPlain') }
 
   if (action === 'approve') {
     const res = await core.approve(id, { by })
     switch (res.status) {
-      case 'done': return { ok: true, executed: true, message: '已執行', result: res.result }
-      case 'failed': return { ok: false, executed: false, message: `同意了，但執行失敗：${res.error}` }
-      case 'expired': return { ok: false, executed: false, message: '這件已經過期，請員工重送' }
-      case 'not_pending': return { ok: false, executed: false, message: `這件已經處理過了（${res.current}）` }
-      case 'not_found': return { ok: false, executed: false, message: '找不到這件待確認' }
+      case 'done': return { ok: true, executed: true, message: t('executed'), result: res.result }
+      case 'failed': return { ok: false, executed: false, message: t('approveFailed', { error: res.error }) }
+      case 'expired': return { ok: false, executed: false, message: t('expired') }
+      case 'not_pending': return { ok: false, executed: false, message: t('notPending', { s: String(res.current) }) }
+      case 'not_found': return { ok: false, executed: false, message: t('notFound') }
       case 'forbidden': return { ok: false, executed: false, message: res.detail }
-      case 'blocked': return { ok: false, executed: false, message: `沒有執行：${res.reason}${res.detail ? `（${res.detail}）` : ''}` }
-      default: return { ok: false, executed: false, message: `沒有執行（${res.status}）` }
+      case 'blocked': return { ok: false, executed: false, message: t('blocked', { reason: res.reason, detail: res.detail }) }
+      default: return { ok: false, executed: false, message: t('notRun', { s: String(res.status) }) }
     }
   }
-  const r = await core.reject(id, { by, reason: action === 'revise' ? `退回修改：${reason}` : reason || undefined })
-  if (r.status !== 'rejected') return { ok: false, executed: false, message: `沒有${action === 'revise' ? '退回' : '駁回'}（${r.status}）` }
-  if (action === 'reject') return { ok: true, executed: false, message: '已駁回，不會執行' }
-  const t = await core.store.getTask(r.taskId)
-  if (t) {
+  const r = await core.reject(id, { by, reason: action === 'revise' ? t('reviseReason', { reason }) : reason || undefined })
+  if (r.status !== 'rejected') return { ok: false, executed: false, message: t('notRejected', { revise: action === 'revise', s: String(r.status) }) }
+  if (action === 'reject') return { ok: true, executed: false, message: t('rejected') }
+  const task = await core.store.getTask(r.taskId)
+  if (task) {
     await core.store.updateTask(r.taskId, {
       status: 'todo', attempts: 0, last_error: null, finished_at: null,
-      payload: { ...((t.payload as object) ?? {}), owner_feedback: reason, owner_feedback_at: core.now().toISOString() },
+      payload: { ...((task.payload as object) ?? {}), owner_feedback: reason, owner_feedback_at: core.now().toISOString() },
     })
   }
-  return { ok: true, executed: false, message: '已退回給員工，改完會再送' }
+  return { ok: true, executed: false, message: t('sentBack') }
 }

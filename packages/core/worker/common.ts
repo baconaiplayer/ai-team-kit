@@ -10,6 +10,8 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { tr } from '../i18n'
+import { M, workerLocale } from './messages'
 
 export type Env = Record<string, string | undefined>
 
@@ -60,7 +62,7 @@ export function aiLocalClient(o: { apiBase: string; secret: string; fetch?: type
       signal: AbortSignal.timeout(60_000),
     })
     const text = await r.text()
-    if (r.status >= 500) throw new Error(`ai-local ${r.status}：${text.slice(0, 200)}`)
+    if (r.status >= 500) throw new Error(tr(M, workerLocale(process.env))('aiLocalFailed', { status: r.status, s: text.slice(0, 200) }))
     try {
       return JSON.parse(text) as Record<string, unknown>
     } catch {
@@ -87,7 +89,7 @@ export function git(repo: string, args: string[], env: Env, o: { network?: boole
   const runEnv = o.network ? { ...cleanEnv(env), ...pick(env, ['SSH_AUTH_SOCK', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS']), GIT_TERMINAL_PROMPT: '0' } : cleanEnv(env, { GIT_TERMINAL_PROMPT: '0' })
   return new Promise((ok, bad) => {
     execFile('git', [...safe, ...args], { cwd: repo, env: runEnv, maxBuffer: 32 * 1024 * 1024 }, (e, stdout, stderr) => {
-      if (e) bad(new Error(`git ${args[0]}：${String(stderr || e.message).trim().slice(0, 400)}`))
+      if (e) bad(new Error(tr(M, workerLocale(env))('gitFailed', { cmd: args[0], s: String(stderr || e.message).trim().slice(0, 400) })))
       else ok(stdout)
     })
   })

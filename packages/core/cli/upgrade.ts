@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tr, type Locale } from '../i18n'
+import { UPGRADE } from './messages'
 
 export interface Manifest { kit_managed: string[]; project_state: string[] }
 export interface UpgradePlan { write: { path: string; content: string }[]; blocked: { path: string; why: string }[]; untouched: string[] }
@@ -40,7 +42,8 @@ export function replaceKitBlock(old: string, next: string): string | null {
 }
 
 /** 算升級計畫：files＝新版的檔（專案內的相對路徑 → 內容）；lock＝上次升級寫下的 md5（模組管的那一份／那一段） */
-export function upgradePlan(o: { projectDir: string; manifest: Manifest; files: Record<string, string>; lock: Record<string, string> }): UpgradePlan {
+export function upgradePlan(o: { projectDir: string; manifest: Manifest; files: Record<string, string>; lock: Record<string, string>; locale?: Locale }): UpgradePlan {
+  const t = tr(UPGRADE, o.locale ?? 'zh-TW')
   const plan: UpgradePlan = { write: [], blocked: [], untouched: [] }
   for (const [path, content] of Object.entries(o.files)) {
     if (matches(o.manifest.project_state, path) && !matches(o.manifest.kit_managed, path)) { plan.untouched.push(path); continue }
@@ -50,14 +53,14 @@ export function upgradePlan(o: { projectDir: string; manifest: Manifest; files: 
     if (blockGlob(o.manifest, path)) {
       if (cur == null) { plan.write.push({ path, content }); continue }
       const cb = kitBlock(cur)
-      if (!cb) { plan.blocked.push({ path, why: '找不到模組管的那一段（begin／end 記號被刪了）' }); continue }
-      if (o.lock[path] && o.lock[path] !== md5(cb)) { plan.blocked.push({ path, why: '模組管的那一段被專案改過' }); continue }
+      if (!cb) { plan.blocked.push({ path, why: t('noMarkers') }); continue }
+      if (o.lock[path] && o.lock[path] !== md5(cb)) { plan.blocked.push({ path, why: t('blockChanged') }); continue }
       const next = replaceKitBlock(cur, content)
-      if (next == null) { plan.blocked.push({ path, why: '新版沒有模組區塊' }); continue }
+      if (next == null) { plan.blocked.push({ path, why: t('noBlock') }); continue }
       if (next !== cur) plan.write.push({ path, content: next })
       continue
     }
-    if (cur != null && o.lock[path] && o.lock[path] !== md5(cur)) { plan.blocked.push({ path, why: '專案改過模組管的檔' }); continue }
+    if (cur != null && o.lock[path] && o.lock[path] !== md5(cur)) { plan.blocked.push({ path, why: t('fileChanged') }); continue }
     if (cur !== content) plan.write.push({ path, content })
   }
   return plan

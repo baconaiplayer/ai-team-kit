@@ -15,6 +15,11 @@ import type { Inbox } from '../inbox/inbox'
 import type { Handler, OutputChecker, StepOutcome } from '../inbox/types'
 import { checkPlan, DEFAULT_PLAN_CHECKS, planKey, type PlanCheck, type PmPlan } from '../pm/plans'
 import { ymdIn } from '../time'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
+
+/** 有 project 就用專案語言 */
+const localeOf = (core: unknown): Locale => ((core as { project?: { locale?: Locale } } | null)?.project?.locale === 'en' ? 'en' : 'zh-TW')
 
 export const FIX_MAX_TRIES = 2
 export const FIX_WINDOW_MS = 24 * 3600_000
@@ -56,13 +61,14 @@ export interface QualityOptions {
 }
 
 /** 退回重寫時帶的那段話 */
-export const retryNote = (problems: string[]) => `退回：${problems.slice(0, 8).map((p, i) => `${i + 1}. ${p}`).join(' ')}。只改有問題的地方，其餘照舊。`
+export const retryNote = (problems: string[], locale: Locale = 'zh-TW') => tr(M, locale)('retryNote', { list: problems.slice(0, 8).map((p, i) => `${i + 1}. ${p}`).join(' ') })
 
 /** 記在員工名下：品質檢查擋了幾次（同一小時併一列、不推通知）。fixed＝重寫一次就過了；blocked＝還是錯、沒發／沒存 */
-export async function logQualityBlock(core: Pick<import('../agentCore/core').AgentCore, 'recordWork'>, agentId: string, kind: string, problems: string[], outcome: 'fixed' | 'blocked'): Promise<void> {
+export async function logQualityBlock(core: Pick<import('../agentCore/core').AgentCore, 'recordWork'>, agentId: string, kind: string, problems: string[], outcome: 'fixed' | 'blocked', locale: Locale = localeOf(core)): Promise<void> {
   if (!problems.length) return
-  await core.recordWork(agentId, 'quality_block', `品質檢查${outcome === 'fixed' ? '退回重寫' : '擋下'}：${problems.slice(0, 3).join('；')}`.slice(0, 200), {
-    aggregate: { window: 'hour', counts: { [outcome]: 1 }, render: (c) => `品質檢查：退回重寫 ${c.fixed ?? 0} 次、擋下沒發 ${c.blocked ?? 0} 次` },
+  const t = tr(M, locale)
+  await core.recordWork(agentId, 'quality_block', t('blockLog', { fixed: outcome === 'fixed', list: problems.slice(0, 3).join(t('sep')) }).slice(0, 200), {
+    aggregate: { window: 'hour', counts: { [outcome]: 1 }, render: (c) => t('blockAgg', { fixed: c.fixed ?? 0, blocked: c.blocked ?? 0 }) },
     result: { kind, problems: problems.slice(0, 6) },
   }).catch(() => undefined)
 }
@@ -79,12 +85,14 @@ export async function checkWithRetry<T>(o: {
   value: T
   textsOf: (v: T) => (string | null | undefined)[]
   regenerate: (note: string, problems: string[]) => Promise<T | null>
+  /** 退回那段話的語言（預設看 core.project.locale） */
+  locale?: Locale
 }): Promise<{ ok: boolean; value: T; problems: string[]; retried: boolean }> {
   const check = async (v: T) => (await o.checker.check({ text: o.textsOf(v).filter(Boolean).join('\n'), kind: o.kind, agentId: o.agentId })).problems
   const first = await check(o.value)
   if (!first.length) return { ok: true, value: o.value, problems: [], retried: false }
   let again: T | null = null
-  try { again = await o.regenerate(retryNote(first), first) } catch { again = null }
+  try { again = await o.regenerate(retryNote(first, o.locale ?? localeOf(o.core)), first) } catch { again = null }
   if (again != null) {
     const second = await check(again)
     if (!second.length) { await logQualityBlock(o.core, o.agentId, o.kind, first, 'fixed'); return { ok: true, value: again, problems: [], retried: true } }
@@ -102,6 +110,9 @@ export function registerQuality(o: QualityOptions) {
   const core = inbox.core
   const store = core.store
   const now = o.now ?? (() => new Date())
+  const lang = core.project.locale
+  const t = tr(M, lang)
+  const sep = t('sep')
   const ids = { pm: o.ids?.pm ?? 'pm', dev_pm: o.ids?.dev_pm ?? 'dev_pm', ops_pm: o.ids?.ops_pm ?? 'ops_pm', auditor: o.ids?.auditor ?? 'auditor' }
 
   async function problemsOf(texts: string[], kind: string, agentId: string): Promise<string[]> {
@@ -119,7 +130,7 @@ export function registerQuality(o: QualityOptions) {
     const key = `${ymdIn(core.project.timezone, now().getTime())}|${fixKey(target)}`
     if ((await store.listTasks({ type, refType: type, refId: key, limit: 1 })).length) return null
     if (!core.getRole(owner)) return null
-    const { id } = await core.createTask({ createdBy: by, assignee: owner, type, title: `改：${label}（${problems.length} 個問題）`.slice(0, 120), payload: { quality: { ...target, problems }, detail: problems.join('；') }, ref: { type, id: key }, dueHours: 24 })
+    const { id } = await core.createTask({ createdBy: by, assignee: owner, type, title: t('fixTitle', { label, n: problems.length }).slice(0, 120), payload: { quality: { ...target, problems }, detail: problems.join(sep) }, ref: { type, id: key }, dueHours: 24 })
     return id
   }
 
@@ -135,7 +146,7 @@ export function registerQuality(o: QualityOptions) {
         checked++
         const p = await planProblems(line, plan)
         if (!p.length) continue
-        const id = await openFix('pm_adjust', agentId, { target: `${line}_plan`, key: plan.period, date: plan.date, level: plan.level }, p, ids.pm, `${line === 'dev' ? '開發' : '營運'} ${plan.period} 的規劃`)
+        const id = await openFix('pm_adjust', agentId, { target: `${line}_plan`, key: plan.period, date: plan.date, level: plan.level }, p, ids.pm, t('planLabel', { dev: line === 'dev', period: plan.period }))
         if (id) opened.push(id)
       }
     }
@@ -159,7 +170,7 @@ export function registerQuality(o: QualityOptions) {
   }
 
   const planFixer = (line: 'dev' | 'ops'): QualityFixer => ({
-    fix: (ctx, t, note) => ctx.runAct(line === 'dev' ? 'plan_dev_roadmap' : 'plan_ops_week', { period: t.key, date: t.date, level: t.level ?? 'full', note }, `照審查意見重寫 ${t.key}`),
+    fix: (ctx, t, note) => ctx.runAct(line === 'dev' ? 'plan_dev_roadmap' : 'plan_ops_week', { period: t.key, date: t.date, level: t.level ?? 'full', note }, tr(M, lang)('rewritePlan', { key: t.key })),
     recheck: async (t) => {
       const agentId = line === 'dev' ? ids.dev_pm : ids.ops_pm
       const plan = (await store.getSetting(agentId, planKey(t.key)))?.value as unknown as PmPlan | undefined
@@ -173,15 +184,15 @@ export function registerQuality(o: QualityOptions) {
   /** 修正單的處理器：重寫 → 重查 → 過了結案；沒過能試就下一場；用完交上級 */
   const fixHandler: Handler = async (ctx) => {
     const q = (ctx.task.payload as { quality?: QualityTarget & { problems?: string[] } } | null)?.quality
-    if (!q) return { kind: 'failed', error: '修正單沒有內容' }
+    if (!q) return { kind: 'failed', error: t('noContent') }
     const target: QualityTarget = { target: q.target, key: q.key, date: q.date, level: q.level }
     const sKey = `quality_fix:${fixKey(target)}`
     const stamps = (((await store.getSetting(ids.auditor, sKey))?.value as string[] | undefined) ?? [])
-    const note = (q.problems ?? []).join('；')
+    const note = (q.problems ?? []).join(sep)
     if (triesLeft(stamps, now().getTime()) <= 0) {
       const boss = ctx.role.reportsTo && core.getRole(ctx.role.reportsTo) ? ctx.role.reportsTo : null
-      if (boss) await core.createTask({ createdBy: ctx.role.id, assignee: boss, type: 'quality_escalation', title: `自動修了 ${FIX_MAX_TRIES} 次還沒過：${ctx.task.title}`.slice(0, 120), payload: { quality: q, from: ctx.role.id }, parentTaskId: ctx.task.id })
-      return { kind: 'done', summary: `24 小時內自動修了 ${FIX_MAX_TRIES} 次還沒過，交給上級${boss ? `（${core.getRole(boss)?.title ?? boss}）` : ''}：${note.slice(0, 200)}`, result: { escalated: !!boss } }
+      if (boss) await core.createTask({ createdBy: ctx.role.id, assignee: boss, type: 'quality_escalation', title: t('escTitle', { n: FIX_MAX_TRIES, title: ctx.task.title }).slice(0, 120), payload: { quality: q, from: ctx.role.id }, parentTaskId: ctx.task.id })
+      return { kind: 'done', summary: t('escSummary', { n: FIX_MAX_TRIES, boss: boss ? core.getRole(boss)?.title ?? boss : null, note: note.slice(0, 200) }), result: { escalated: !!boss } }
     }
     const fixer = fixers[target.target]
     const problemsNow = async () => {
@@ -190,23 +201,23 @@ export function registerQuality(o: QualityOptions) {
     }
     // 先看現在還有沒有問題（可能別人已經改好了），沒有就直接結案、不花一次重試
     const before = fixer ? await problemsNow() : null
-    if (before && !before.length) return { kind: 'done', summary: `重新檢查已經沒問題，結案：${target.target} ${target.key}` }
+    if (before && !before.length) return { kind: 'done', summary: t('alreadyOk', target) }
     await store.setSetting(ids.auditor, sKey, toJson(addTry(stamps, now().getTime())), ctx.role.id, ctx.task.id)
     let out: Awaited<ReturnType<Handler>>
-    if (fixer) out = await fixer.fix(ctx, target, before?.length ? before.join('；') : note)
+    if (fixer) out = await fixer.fix(ctx, target, before?.length ? before.join(sep) : note)
     else {
       const tool = o.textEditTools?.[target.target]
       if (tool && !ctx.role.tools[tool]) {
-        return ctx.runAct('request_tool', { tool, kind: 'code', need: `${ctx.role.title}要改「${target.target} ${target.key}」的文字，把跟現況不符的地方改掉：${note.slice(0, 300)}。需要一個能照 id 改那一則文字的工具（寫 action_logs），補好這張任務回來接著做。` }, `缺工具「${tool}」改公開文字，派技術長補`)
+        return ctx.runAct('request_tool', { tool, kind: 'code', need: t('needTool', { role: ctx.role.title, target: target.target, key: target.key, note: note.slice(0, 300) }) }, t('needToolSummary', { tool }))
       }
-      out = await ctx.plan(`這張是品質檢查退回：${tool ? `用 ${tool} ` : ''}把「${target.target} ${target.key}」的問題改掉，只改有問題的字。\n${retryNote(q.problems ?? [])}${tool ? '' : '沒有能改字的工具就 gap 請技術長補。'}`)
+      out = await ctx.plan(t('planPrompt', { tool, target: target.target, key: target.key, retry: retryNote(q.problems ?? [], lang) }))
     }
     if (out.kind !== 'done') return out
     const after = fixer ? await problemsNow() : null
     const left = after ?? []
-    if (!left.length) { if (fixer) await logQualityBlock(core, ctx.role.id, target.target, q.problems ?? [], 'fixed'); return { kind: 'done', summary: `照審查意見改好、重查通過：${target.target} ${target.key}` } }
+    if (!left.length) { if (fixer) await logQualityBlock(core, ctx.role.id, target.target, q.problems ?? [], 'fixed', lang); return { kind: 'done', summary: t('fixedOk', target) } }
     await store.updateTask(ctx.task.id, { payload: toJson({ ...(ctx.task.payload ?? {}), quality: { ...q, problems: left } }) })
-    return { kind: 'retry', error: `改完重查還有問題：${left.join('；').slice(0, 300)}` }
+    return { kind: 'retry', error: t('stillBad', { list: left.join(sep).slice(0, 300) }) }
   }
   inbox.registerQualityFixer(fixHandler)
 
@@ -219,9 +230,9 @@ export function registerQuality(o: QualityOptions) {
       run: async () => {
         let merged = 0, archived = 0, lessons = 0
         for (const r of core.allRoles()) {
-          const t = await mem.tidy(r.id)
-          merged += t.merged; archived += t.archived
-          for (const l of t.lessons) { await o.writeLesson?.(l.file, l.content); lessons++ }
+          const tidied = await mem.tidy(r.id)
+          merged += tidied.merged; archived += tidied.archived
+          for (const l of tidied.lessons) { await o.writeLesson?.(l.file, l.content); lessons++ }
         }
         return { merged, archived, lessons }
       },

@@ -14,6 +14,8 @@ import type { Store } from '../store/types'
 import { listMigrations } from '../store/migrate'
 import { jobProblems, type DutyJob } from '../duty'
 import { loadDecisions } from '../memory/decisions'
+import { tr, type Locale } from '../i18n'
+import { DOCTOR, SEMI, SEP } from './messages'
 
 /** 看得出是哪一家的付費 API 金鑰（環境變數名 → 那一家） */
 export const PAID_API_KEYS: Record<string, string> = {
@@ -45,32 +47,35 @@ export async function runDoctor(i: DoctorInput): Promise<{ ok: boolean; checks: 
   const checks: DoctorCheck[] = []
   const now = i.now ?? Date.now()
   const add = (c: DoctorCheck) => checks.push(c)
+  const loc = i.project.locale ?? 'zh-TW'
+  const t = tr(DOCTOR, loc)
+  const sep = SEP[loc], semi = SEMI[loc]
 
   // 開關列
   const wantFlags = new Set<string>([...i.roles.map((r) => r.flagKey), ...i.roles.map((r) => agentNotifyFlagKey(r.id)), ...i.project.flags.map((f) => f.key), 'ai_local_dev'])
   const missing: string[] = []
   for (const k of wantFlags) if (!(await i.store.getFlag(k).catch(() => null))) missing.push(k)
-  add({ name: '開關列都在', ok: !missing.length, detail: missing.length ? `缺 ${missing.length} 個：${missing.slice(0, 8).join('、')}` : `${wantFlags.size} 個都在`, fix: missing.length ? '跑一次 agents:sync（會補開關列）' : undefined })
+  add({ name: t('flagsName'), ok: !missing.length, detail: missing.length ? t('flagsMissing', { n: missing.length, list: missing.slice(0, 8).join(sep) }) : t('flagsOk', { n: wantFlags.size }), fix: missing.length ? t('flagsFix') : undefined })
 
   // migration
   if (i.applied) {
     const files = listMigrations()
     const notRun = files.filter((f) => !i.applied![f.file]).map((f) => f.file)
     const changed = files.filter((f) => i.applied![f.file] && i.applied![f.file] !== f.md5).map((f) => f.file)
-    add({ name: 'migration 都登記', ok: !notRun.length && !changed.length, detail: notRun.length ? `還沒跑：${notRun.join('、')}` : changed.length ? `內容跟登記的不一樣：${changed.join('、')}` : `${files.length} 支都跑過`, fix: notRun.length ? 'npx ai-team-kit migrate' : changed.length ? 'migration 只加不改：改回原樣，要改請開新檔' : undefined })
+    add({ name: t('migName'), ok: !notRun.length && !changed.length, detail: notRun.length ? t('migNotRun', { list: notRun.join(sep) }) : changed.length ? t('migChanged', { list: changed.join(sep) }) : t('migOk', { n: files.length }), fix: notRun.length ? 'npx ai-team-kit migrate' : changed.length ? t('migChangedFix') : undefined })
   }
 
   // 地端心跳
   const hb = (await i.store.getSetting('system', 'local_heartbeat').catch(() => null))?.value as { at?: string } | undefined
   const age = hb?.at ? (now - Date.parse(hb.at)) / 60_000 : Infinity
   const maxMin = i.heartbeatMaxMinutes ?? 15
-  add({ name: '地端工人有心跳', ok: age <= maxMin, detail: hb?.at ? `最後一次 ${Math.round(age)} 分鐘前` : '從來沒有回報過', fix: age <= maxMin ? undefined : '看工作主機上的背景排程有沒有在跑（macOS：launchctl list | grep 專案代號；Linux：systemctl --user list-timers 或 crontab -l；Windows：工作排程器）' })
+  add({ name: t('hbName'), ok: age <= maxMin, detail: hb?.at ? t('hbLast', { n: Math.round(age) }) : t('hbNever'), fix: age <= maxMin ? undefined : t('hbFix') })
 
   // 排程
   if (i.duty?.length) {
     const summary = await i.store.dutyRunSummary(new Date(now - 24 * 3600_000).toISOString())
     const probs = jobProblems(i.duty, summary, now)
-    add({ name: '排程都在跑', ok: !probs.length, detail: probs.length ? probs.map((p) => `${p.label}：${p.detail}`).join('；').slice(0, 300) : `${i.duty.length} 支都正常`, fix: probs.length ? '照職責總表找負責人；收件匣會自動開單' : undefined })
+    add({ name: t('dutyName'), ok: !probs.length, detail: probs.length ? probs.map((p) => `${p.label}${loc === 'en' ? ': ' : '：'}${p.detail}`).join(semi).slice(0, 300) : t('dutyOk', { n: i.duty.length }), fix: probs.length ? t('dutyFix') : undefined })
   }
 
   // 付費金鑰：各家都能接（defineProject 的 aiPolicy.subscriptionOnly 打開的專案才不准有）
@@ -78,26 +83,28 @@ export async function runDoctor(i: DoctorInput): Promise<{ ok: boolean; checks: 
   const keys = Object.entries(PAID_API_KEYS).filter(([k]) => !!env[k])
   const providers = [...new Set(keys.map(([, p]) => p))]
   if (i.project.aiPolicy?.subscriptionOnly) {
-    add({ name: '環境沒有付費 API 金鑰', ok: !keys.length, detail: keys.length ? `有設：${keys.map(([k]) => k).join('、')}（這個專案只准訂閱）` : '只准訂閱，沒有付費金鑰', fix: keys.length ? '從工作主機的金鑰檔與 shell 設定拿掉（要退 API 得老闆點頭），或把 aiPolicy.subscriptionOnly 關掉' : undefined })
+    add({ name: t('keysName'), ok: !keys.length, detail: keys.length ? t('keysSet', { list: keys.map(([k]) => k).join(sep) }) : t('keysNone'), fix: keys.length ? t('keysFix') : undefined })
   } else {
-    add({ name: 'AI 金鑰', ok: true, detail: keys.length ? `有金鑰的：${providers.join('、')}（${keys.map(([k]) => k).join('、')}）` : '沒有付費 API 金鑰（走訂閱或本機模型）' })
+    add({ name: t('aiName'), ok: true, detail: keys.length ? t('aiHave', { providers: providers.join(sep), keys: keys.map(([k]) => k).join(sep) }) : t('aiNone') })
   }
 
   // manifest
   if (i.projectDir && i.managed) {
     const changed = Object.entries(i.managed).filter(([p, sum]) => { const f = join(i.projectDir!, p); return existsSync(f) && md5(readFileSync(f, 'utf8')) !== sum }).map(([p]) => p)
-    add({ name: '模組管的檔沒被改', ok: !changed.length, detail: changed.length ? `被改過：${changed.join('、')}` : `${Object.keys(i.managed).length} 支都是模組版本`, fix: changed.length ? '專案的改動移到專案自己的檔；要改模組就照教訓流程搬進模組' : undefined })
+    add({ name: t('manName'), ok: !changed.length, detail: changed.length ? t('manChanged', { list: changed.join(sep) }) : t('manOk', { n: Object.keys(i.managed).length }), fix: changed.length ? t('manFix') : undefined })
   }
 
   // 決定紀錄
   if (i.projectDir) {
     const d = loadDecisions(join(i.projectDir, 'decisions'))
-    add({ name: '決定紀錄格式都對', ok: !d.errors.length, detail: d.errors.length ? d.errors.join('；').slice(0, 300) : `${d.decisions.length} 則有效、${d.superseded.length} 則被取代`, fix: d.errors.length ? '照 decisions/README.md 的格式補齊' : undefined })
+    add({ name: t('decName'), ok: !d.errors.length, detail: d.errors.length ? d.errors.join(semi).slice(0, 300) : t('decOk', { n: d.decisions.length, m: d.superseded.length }), fix: d.errors.length ? t('decFix') : undefined })
   }
 
   return { ok: checks.every((c) => c.ok), checks }
 }
 
-export function doctorText(r: { ok: boolean; checks: DoctorCheck[] }): string {
-  return [...r.checks.map((c) => `${c.ok ? '綠' : '紅'}  ${c.name}：${c.detail}${!c.ok && c.fix ? `\n    修法：${c.fix}` : ''}`), r.ok ? '全綠' : '有紅燈'].join('\n')
+export function doctorText(r: { ok: boolean; checks: DoctorCheck[] }, locale: Locale = 'zh-TW'): string {
+  const t = tr(DOCTOR, locale)
+  const colon = locale === 'en' ? ': ' : '：'
+  return [...r.checks.map((c) => `${c.ok ? t('green') : t('red')}  ${c.name}${colon}${c.detail}${!c.ok && c.fix ? `\n    ${t('fix')}${c.fix}` : ''}`), r.ok ? t('allGreen') : t('someRed')].join('\n')
 }

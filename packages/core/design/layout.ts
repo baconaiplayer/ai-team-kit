@@ -5,16 +5,20 @@
  * 圖上的字一律一行、字級固定，塞不下就縮字數（去註記 → 在自然邊界砍 → 最後才「…」）。
  */
 import { cleanDesignText, type BrandConfig } from './rules'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type DesignTemplate = 'banner' | 'event_hero' | 'square' | 'ig' | 'notice'
 
-export const DESIGN_TEMPLATES: Record<DesignTemplate, { label: string; w: number; h: number }> = {
-  banner: { label: '首頁 banner', w: 1200, h: 400 },
-  event_hero: { label: '活動主視覺', w: 750, h: 1000 },
-  square: { label: '社群方圖', w: 1080, h: 1080 },
-  ig: { label: 'IG 直式', w: 1080, h: 1350 },
-  notice: { label: '公告圖', w: 1200, h: 630 },
+export const DESIGN_TEMPLATES: Record<DesignTemplate, { label: string; labelEn: string; w: number; h: number }> = {
+  banner: { label: '首頁 banner', labelEn: 'Homepage banner', w: 1200, h: 400 },
+  event_hero: { label: '活動主視覺', labelEn: 'Event hero', w: 750, h: 1000 },
+  square: { label: '社群方圖', labelEn: 'Social square', w: 1080, h: 1080 },
+  ig: { label: 'IG 直式', labelEn: 'Instagram portrait', w: 1080, h: 1350 },
+  notice: { label: '公告圖', labelEn: 'Announcement image', w: 1200, h: 630 },
 }
+/** 模板名稱（照語言） */
+export const templateLabel = (t: DesignTemplate, locale: Locale = 'zh-TW') => (locale === 'en' ? DESIGN_TEMPLATES[t].labelEn : DESIGN_TEMPLATES[t].label)
 
 export const TEXT_SPEC: Record<DesignTemplate, { titleFs: number; titleMax: number; subFs: number; subMax: number; bodyFs: number; bodyMax: number; bodyLines: number; kickerFs: number; ctaFs: number }> = {
   banner: { titleFs: 64, titleMax: 600, subFs: 30, subMax: 600, bodyFs: 24, bodyMax: 600, bodyLines: 0, kickerFs: 24, ctaFs: 26 },
@@ -96,6 +100,7 @@ export function templateFromSize(size: string | undefined | null): DesignTemplat
 const ALIASES: Record<string, DesignTemplate> = {
   banner: 'banner', 首頁: 'banner', 輪播: 'banner', event_hero: 'event_hero', hero: 'event_hero', poster: 'event_hero', 主視覺: 'event_hero', 海報: 'event_hero',
   square: 'square', 方圖: 'square', 社群: 'square', ig: 'ig', instagram: 'ig', notice: 'notice', announcement: 'notice', og: 'notice', 公告: 'notice', 分享圖: 'notice',
+  home: 'banner', carousel: 'banner', social: 'square', share: 'notice',
 }
 export function templateOf(name: string | undefined | null): DesignTemplate | null {
   const s = String(name ?? '').trim().toLowerCase()
@@ -105,7 +110,7 @@ export function templateOf(name: string | undefined | null): DesignTemplate | nu
   return null
 }
 
-export function normalizeRenderInput(brand: BrandConfig, input: RenderInput): RenderSpec {
+export function normalizeRenderInput(brand: BrandConfig, input: RenderInput, locale: Locale = 'zh-TW'): RenderSpec {
   const template = templateOf(input.template) ?? templateFromSize(input.size) ?? 'banner'
   const { w, h } = DESIGN_TEMPLATES[template]
   const style = input.style && brand.palettes[input.style] ? input.style : 'brand'
@@ -121,7 +126,7 @@ export function normalizeRenderInput(brand: BrandConfig, input: RenderInput): Re
   const images = (input.image_urls ?? []).filter((u) => /^(https:|data:image\/)/.test(u)).slice(0, 4)
   const narrow = template === 'notice' && images.length > 0
   const title = fit(input.title, narrow ? NOTICE_WITH_IMAGE_MAX : ts.titleMax, ts.titleFs)
-  if (!title) throw new Error('沒有標題')
+  if (!title) throw new Error(tr(M, locale)('noTitle'))
   return {
     template, style, w, h, title,
     subtitle: fit(input.subtitle, narrow ? NOTICE_WITH_IMAGE_MAX : ts.subMax, ts.subFs),

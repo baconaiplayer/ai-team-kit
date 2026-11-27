@@ -1,5 +1,5 @@
 export * from './plans'
-export { registerPmTeam, PM_TOOLS, DEFAULT_DEV_AREAS, PM_PROMPT_PRD_MAX, PM_OVERDUE_WARN } from './team'
+export { registerPmTeam, PM_TOOLS, DEFAULT_DEV_AREAS, DEFAULT_DEV_AREAS_EN, PM_PROMPT_PRD_MAX, PM_OVERDUE_WARN } from './team'
 export type { PmTeam, PmTeamOptions } from './team'
 export { createPmPending, parsePendingRef, pendingHeadline, ASK_DAYS } from './pending'
 export type { PmPending, PmPendingOptions, PendingItem, PendingResolve } from './pending'

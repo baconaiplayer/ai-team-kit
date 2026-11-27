@@ -8,29 +8,33 @@
 
 ## 怎麼裝 / Install
 
-最簡單：開一個空資料夾、打開 Claude Code（或 Codex、Cursor、Gemini CLI），說：
+在你的 AI 對話框（Claude Code、Codex、Cursor、Gemini CLI…）說一句：
 
-> 幫我建置 AI 團隊 https://github.com/baconaiplayer/ai-team-kit
+> 幫我安裝 https://github.com/baconaiplayer/ai-team-kit
 
-AI 會問你幾個問題（名稱、行業、誰是老闆、通知用什麼），然後幫你裝好；用哪個 AI 模型它會自己找。
+就好。AI 會自己檢查環境（缺 Node.js 會問你一次要不要裝）、裝好團隊、用內建資料庫（不用 Docker）、找這台電腦能用的 AI，然後**團隊在背景開始上班**。之後在同一個對話框直接說：
 
-The easiest way: open an empty folder in your AI coding assistant and say *"Set up the AI team from https://github.com/baconaiplayer/ai-team-kit"*.
+- 「幫我做一個會員登入功能」 → 交給團隊（PM 排、技術長做）
+- 「團隊現在在做什麼？」 → 回報進度
+- 「有沒有要我決定的事？」 → 列出待確認，你說「同意」或「駁回」
 
-自己裝 / Manually（Node.js 20+、git）：
+In your AI assistant, just say *"Install https://github.com/baconaiplayer/ai-team-kit"*. It checks the environment, installs the team, uses the built-in database (no Docker), finds the AI on this computer and **starts the team in the background**. Then keep talking in the same chat: "build a member login", "what is the team doing?", "anything waiting for me?".
+
+自己裝 / Manually（Node.js 20+、git），在你的資料夾：
 
 ```bash
-npx --yes github:baconaiplayer/ai-team-kit init --name "我的小店" --pack ecommerce --deciders boss --notify telegram
+npx --yes github:baconaiplayer/ai-team-kit setup                 # 中文
+npx --yes github:baconaiplayer/ai-team-kit setup --lang en       # English
 ```
 
-| 選項 | 說明 |
+| 選項（都可以不給） | 說明 |
 |---|---|
-| `--pack` | 行業包：`general`（最小班底）、`software`（軟體／網站）、`ecommerce`（電商）、`content`（內容／自媒體）、`services`（服務業） |
-| `--deciders` | 誰是老闆（可以按同意的帳號），逗號分隔 |
-| `--notify` | 通知與「在聊天軟體回覆同意」：`telegram`、`line`、`slack`、`email`、`webhook`、`none` |
-| `--ai` | 預設 `auto`（自己找這台電腦能用的 AI）；也可以指定 `claude-cli`、`anthropic`、`openai`、`gemini`、`openrouter`、`ollama` |
-| `--dry` | 只看會建什麼 |
+| `--pack` | 行業包：`general`（最小班底，預設）、`software`（軟體／網站）、`ecommerce`（電商）、`content`（內容／自媒體）、`services`（服務業） |
+| `--deciders` | 誰是老闆（可以按同意的帳號），預設 `owner` |
+| `--name` | 名稱，預設資料夾名 |
+| `--lang` | `zh-TW`（預設）或 `en`：給你的訊息、給 AI 的指示、範本全部跟著換 |
 
-只在這個資料夾與 `~/.ai-team-kit/<代號>/` 建檔，不載入排程、不推、不連外、不花錢。空資料夾＝開新專案；已有東西＝只新增、不覆蓋。
+資料都在這台電腦（專案資料夾與 `~/.ai-team-kit/<代號>/`）；不推、不開雲端、不花錢。手機通知（Telegram）與開機自動上班都是選用的。
 
 ## 有什麼 / What's inside
 
@@ -50,14 +54,20 @@ npx --yes github:baconaiplayer/ai-team-kit init --name "我的小店" --pack eco
 |---|---|---|---|---|
 | 核心、`init`、工人（Node 20+） | ✅ | ✅ | ✅ | ✅ |
 | 背景排程（`npx ai-team-kit schedule`，只產檔） | launchd | systemd／cron | 工作排程器 | systemd／cron |
-| 資料庫 | 任何 Postgres 13+（本機 Docker、Supabase、雲端） | | | |
+| 資料庫 | 內建（PGlite，不用裝）；或任何 Postgres 13+（設 AITEAM_DATABASE_URL） | | | |
 
 本機開發工人用的 Claude Code 沙箱支援 macOS、Linux、WSL2；原生 Windows 請在 WSL2 裡跑工人。
 
 ## 指令 / Commands
 
 ```bash
-npx ai-team-kit init         # 裝 AI 團隊
+npx ai-team-kit setup        # 一次做完：裝團隊、裝套件、背景上班
+npx ai-team-kit status       # 團隊在做什麼、幾件等你決定
+npx ai-team-kit approvals    # 等你決定的事；approve <編號>｜reject <編號> <原因>｜revise <編號> <要改哪裡>
+npx ai-team-kit ask "幫我…"   # 交辦給團隊；asks 看結果
+npx ai-team-kit start --background | stop    # 上班（背景）／下班
+npx ai-team-kit telegram setup --token <token>   # 手機通知與回覆同意（選用）
+npx ai-team-kit init         # 只建檔、不安裝不上班（進階）
 npx ai-team-kit ai detect    # 這台電腦能用什麼 AI、各難度會用哪個模型
 npx ai-team-kit migrate      # 建資料表（AITEAM_DATABASE_URL）
 npx ai-team-kit agents-sync  # 職位說明書 → 資料庫

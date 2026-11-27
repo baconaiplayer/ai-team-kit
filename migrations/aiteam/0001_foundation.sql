@@ -10,7 +10,13 @@
 -- 時區：每日計數與預算月份由呼叫端（核心）照專案時區算好傳進來，函數不寫死時區。
 
 CREATE SCHEMA IF NOT EXISTS aiteam;
-CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- gen_random_uuid()（PG13 起內建，舊版靠它）
+-- gen_random_uuid()：PG13 起內建；舊版才裝 pgcrypto（內建資料庫 PGlite 沒有這個擴充，也不需要）
+DO $$
+BEGIN
+  IF current_setting('server_version_num')::int < 130000 THEN
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+  END IF;
+END $$;
 
 -- ───────────────────────────── 0. 模組 migration 登記 ─────────────────────────────
 

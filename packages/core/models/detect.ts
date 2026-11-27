@@ -11,6 +11,8 @@
  * 找不到任何 AI 也不會壞：回空表，規劃器會說「這個專案沒有接 AI」，規則型的事照做。
  * 不送任何資料出去：只問本機伺服器有哪些模型、問 API 有哪些模型（帶金鑰的 GET），不送提示。
  */
+import { getLocale, tr, type Locale } from '../i18n'
+import { M } from './messages'
 import { anthropicProvider, cliProvider, geminiProvider, openaiCompatibleProvider, type Difficulty, type FetchJson, type ModelRef, type ModelTable, type Provider } from './index'
 
 export type Env = Record<string, string | undefined>
@@ -100,17 +102,21 @@ export interface DetectOptions {
   findBin: BinFinder
   /** 不連網路查 API 的模型清單（只看金鑰在不在） */
   offline?: boolean
+  /** summary 與來源名稱的語言（預設 getLocale(env)） */
+  locale?: Locale
 }
 
 /** CLI 的訂閱：claude 的模型別名是穩的；其他家的 CLI 不給模型名＝用它自己的預設 */
-const CLI_AGENTS: { id: string; bin: string; label: string; pick: Partial<Record<Difficulty, string>>; args: (model: string) => string[]; parse?: (o: string) => string; sandbox: 'verified' | 'unverified' }[] = [
-  { id: 'claude-cli', bin: 'claude', label: 'Claude（訂閱，claude -p）', pick: { light: 'haiku', standard: 'sonnet', heavy: 'opus' }, args: (m) => ['-p', '--model', m, '--output-format', 'json', '--permission-mode', 'dontAsk'], parse: (o) => String(JSON.parse(o).result ?? ''), sandbox: 'verified' },
-  { id: 'codex-cli', bin: 'codex', label: 'Codex（訂閱，codex exec）', pick: { light: '', standard: '', heavy: '' }, args: (m) => ['exec', '--sandbox', 'read-only', ...(m ? ['-m', m] : []), '-'], sandbox: 'unverified' },
-  { id: 'gemini-cli', bin: 'gemini', label: 'Gemini（gemini -p）', pick: { light: '', standard: '', heavy: '' }, args: (m) => ['--output-format', 'json', ...(m ? ['-m', m] : [])], parse: (o) => String(JSON.parse(o).response ?? ''), sandbox: 'unverified' },
+const CLI_AGENTS: { id: string; bin: string; label: 'cliClaude' | 'cliCodex' | 'cliGemini'; pick: Partial<Record<Difficulty, string>>; args: (model: string) => string[]; parse?: (o: string) => string; sandbox: 'verified' | 'unverified' }[] = [
+  { id: 'claude-cli', bin: 'claude', label: 'cliClaude', pick: { light: 'haiku', standard: 'sonnet', heavy: 'opus' }, args: (m) => ['-p', '--model', m, '--output-format', 'json', '--permission-mode', 'dontAsk'], parse: (o) => String(JSON.parse(o).result ?? ''), sandbox: 'verified' },
+  { id: 'codex-cli', bin: 'codex', label: 'cliCodex', pick: { light: '', standard: '', heavy: '' }, args: (m) => ['exec', '--sandbox', 'read-only', ...(m ? ['-m', m] : []), '-'], sandbox: 'unverified' },
+  { id: 'gemini-cli', bin: 'gemini', label: 'cliGemini', pick: { light: '', standard: '', heavy: '' }, args: (m) => ['--output-format', 'json', ...(m ? ['-m', m] : [])], parse: (o) => String(JSON.parse(o).response ?? ''), sandbox: 'unverified' },
 ]
 
 export async function detectAi(o: DetectOptions): Promise<DetectResult> {
   const env = o.env ?? process.env
+  const locale = o.locale ?? getLocale(env)
+  const t = tr(M, locale)
   const fetch = o.fetch ?? (globalThis.fetch as unknown as FetchJson)
   const sources: DetectedSource[] = []
   const providers: Record<string, Provider> = {}
@@ -120,12 +126,12 @@ export async function detectAi(o: DetectOptions): Promise<DetectResult> {
     const bin = o.findBin(c.bin)
     if (!bin) continue
     providers[c.id] = cliProvider({ bin, args: (q) => c.args(q.model), parse: c.parse })
-    sources.push({ id: c.id, kind: 'cli', label: c.label, models: Object.values(c.pick).filter(Boolean) as string[], pick: c.pick })
+    sources.push({ id: c.id, kind: 'cli', label: t(c.label), models: Object.values(c.pick).filter(Boolean) as string[], pick: c.pick })
   }
 
   // ① 本機模型伺服器
-  const extra = (env.KIT_LOCAL_AI_URLS ?? '').split(/[\s,]+/).filter(Boolean).map((url, i) => ({ id: `local${i + 1}`, label: `本機模型伺服器（${url}）`, url: url.replace(/\/+$/, '') }))
-  for (const l of [...LOCAL_AI_URLS, ...extra]) {
+  const extra = (env.KIT_LOCAL_AI_URLS ?? '').split(/[\s,]+/).filter(Boolean).map((url, i) => ({ id: `local${i + 1}`, label: t('localPort', { s: url }), url: url.replace(/\/+$/, '') }))
+  for (const l of [...LOCAL_AI_URLS.map((x) => (locale === 'en' && x.id.startsWith('local') ? { ...x, label: t('localPort', { s: `:${x.url.match(/:(\d+)\//)?.[1] ?? ''}` }) } : x)), ...extra]) {
     let models: { name: string; sizeB?: number }[] = []
     if (l.id === 'ollama') {
       const tags = await getJson(fetch, l.url.replace(/\/v1$/, '/api/tags'))
@@ -136,7 +142,7 @@ export async function detectAi(o: DetectOptions): Promise<DetectResult> {
     }
     if (!models.length) continue
     providers[l.id] = openaiCompatibleProvider({ baseUrl: l.url, fetch, label: l.label, via: 'subscription' })
-    sources.push({ id: l.id, kind: 'local', label: l.label, models: models.map((m) => m.name), pick: pickBySize(models), note: '本機，不花錢、資料不出這台電腦' })
+    sources.push({ id: l.id, kind: 'local', label: l.label, models: models.map((m) => m.name), pick: pickBySize(models), note: t('localNote') })
   }
 
   // ② API 金鑰
@@ -197,14 +203,12 @@ export async function detectAi(o: DetectOptions): Promise<DetectResult> {
 
   const summary = sources.length
     ? [
-        `找到 ${sources.length} 個 AI 來源：`,
-        ...ranked.map((s) => `  - ${s.label}${s.models.length ? `（${s.models.length} 個模型）` : ''}${s.note ? `：${s.note}` : ''}`),
-        `簡單 → ${models.light.map((r) => `${r.provider}/${r.model || '預設'}`).join('、') || '（沒有）'}`,
-        `一般 → ${models.standard.map((r) => `${r.provider}/${r.model || '預設'}`).join('、') || '（沒有）'}`,
-        `困難 → ${models.heavy.map((r) => `${r.provider}/${r.model || '預設'}`).join('、') || '（沒有）'}`,
-        codingAgent ? `寫程式：${codingAgent.id}${codingAgent.sandbox === 'verified' ? '（沙箱已驗證）' : '（實驗性）'}` : '寫程式：找不到可以寫程式的 AI 工具（本機開發工人不會動，其他照常）',
+        t('found', { n: sources.length }),
+        ...ranked.map((s) => t('srcLine', { label: s.label, n: s.models.length, note: s.note })),
+        ...(['light', 'standard', 'heavy'] as const).map((d) => t('levelLine', { label: t(d), s: models[d].map((r) => `${r.provider}/${r.model || t('defaultModel')}`).join(t('listSep')) })),
+        codingAgent ? t('coding', { id: codingAgent.id, verified: codingAgent.sandbox === 'verified' }) : t('noCoding'),
       ].join('\n')
-    : '這台電腦沒找到任何 AI：沒有登入的 CLI、沒有本機模型伺服器、也沒有 API 金鑰。規則型的工作照做；要讓 AI 員工動腦，裝一個（例：Ollama 免費本機、或登入 claude／codex），或在設定檔填一家的 API 金鑰。'
+    : t('nothingFound')
   return { sources, models, providers, codingAgent, summary }
 }
 

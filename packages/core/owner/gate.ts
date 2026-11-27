@@ -8,6 +8,8 @@
  */
 import type { ResolvedProject } from '../project'
 import { CORE_OWNER_TYPES, type DecisionMeta, type DecisionType } from './text'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type ActionLevelLike = 'L0' | 'L1' | 'L2' | 'L3'
 export type OwnerTypeResolver = DecisionType | ((input: Record<string, unknown>) => DecisionType | null)
@@ -114,14 +116,15 @@ export function escalationRoute(
 }
 
 /** 白話三段補不出來時的通用版（一定過 validateDecisionMeta） */
-export function fallbackDecision(type: DecisionType, roleTitle: string, actionLabel: string, summary: string): DecisionMeta {
+export function fallbackDecision(type: DecisionType, roleTitle: string, actionLabel: string, summary: string, locale: Locale = 'zh-TW'): DecisionMeta {
+  const t = tr(M, locale)
   const s = String(summary ?? '').replace(/\s+/g, ' ').trim()
   return {
     type,
-    title: `${roleTitle}想做：${actionLabel}`.slice(0, 120),
-    why: `${roleTitle}處理工作時要做這一步：${s || actionLabel}`.slice(0, 600),
-    effect: `同意後由${roleTitle}照這份內容執行一次「${actionLabel}」；不同意就不做。`,
-    scope: `「${s.slice(0, 60) || actionLabel}」這一件`,
+    title: t('fbTitle', { role: roleTitle, label: actionLabel }).slice(0, 120),
+    why: t('fbWhy', { role: roleTitle, s: s || actionLabel }).slice(0, 600),
+    effect: t('fbEffect', { role: roleTitle, label: actionLabel }),
+    scope: t('fbScope', { s: s.slice(0, 60) || actionLabel }),
     revertible: false,
   }
 }

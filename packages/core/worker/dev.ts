@@ -28,6 +28,8 @@ import { isAbsolute, join, normalize, relative, sep } from 'node:path'
 import { acquireLock, aiLocalClient, changedPaths, cleanEnv, findBin, git, loadConfig, runProcess, type Env } from './common'
 import { devPrompt, parseDevResult, type DevTask } from './prompt'
 import { classifyDifficulty } from '../models'
+import { tr } from '../i18n'
+import { M, workerLocale } from './messages'
 
 export const DEV_AGENTS = ['claude', 'codex', 'gemini'] as const
 export type DevAgent = (typeof DEV_AGENTS)[number]
@@ -136,6 +138,8 @@ export function safeReportedFiles(repo: string, files: unknown): { ok: string[];
 
 export async function runDevOnce(o: DevRunOptions = {}): Promise<DevRunResult> {
   const env = loadConfig(o.env ?? process.env, 'KIT_DEV_ENV')
+  const locale = workerLocale(env)
+  const t = tr(M, locale)
   const devDir = env.KIT_DEV_DIR || join(homedir(), '.ai-team-kit', 'dev')
   mkdirSync(join(devDir, 'logs'), { recursive: true })
   const logFile = join(devDir, 'logs', `dev-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.log`)
@@ -146,14 +150,14 @@ export async function runDevOnce(o: DevRunOptions = {}): Promise<DevRunResult> {
   log(`== ${new Date().toISOString()}`)
 
   const repo = env.KIT_DEV_REPO
-  if (!repo) { log('要設 KIT_DEV_REPO（專案目錄）'); return { outcome: 'error', detail: 'KIT_DEV_REPO' } }
-  if (!env.KIT_API_BASE || !env.KIT_CRON_SECRET) { log('要設 KIT_API_BASE 與 KIT_CRON_SECRET'); return { outcome: 'error', detail: 'KIT_API_BASE' } }
+  if (!repo) { log(t('needDevRepo')); return { outcome: 'error', detail: 'KIT_DEV_REPO' } }
+  if (!env.KIT_API_BASE || !env.KIT_CRON_SECRET) { log(t('needApi')); return { outcome: 'error', detail: 'KIT_API_BASE' } }
   const branch = env.KIT_DEV_BRANCH || 'dev'
   const maxMin = Math.max(1, Number(env.KIT_DEV_MAX_MIN) || 150)
 
-  if (existsSync(join(devDir, 'PAUSE'))) { log(`暫停中（${join(devDir, 'PAUSE')}）`); return { outcome: 'paused' } }
+  if (existsSync(join(devDir, 'PAUSE'))) { log(t('paused', { s: join(devDir, 'PAUSE') })); return { outcome: 'paused' } }
   const release = acquireLock(devDir, (maxMin + 30) * 60_000)
-  if (!release) { log('上一輪還在跑'); return { outcome: 'locked' } }
+  if (!release) { log(t('locked')); return { outcome: 'locked' } }
 
   const api = aiLocalClient({ apiBase: env.KIT_API_BASE, secret: env.KIT_CRON_SECRET, fetch: o.fetch })
   let hb: NodeJS.Timeout | undefined
@@ -163,64 +167,64 @@ export async function runDevOnce(o: DevRunOptions = {}): Promise<DevRunResult> {
     let agent = (env.KIT_DEV_AGENT || 'auto').toLowerCase() as DevAgent | 'auto'
     if (agent === 'auto') {
       const pickd = DEV_AGENTS.find((a) => findBin(a, env, a === 'claude' ? env.CLAUDE_BIN : env[`${a.toUpperCase()}_BIN`]))
-      if (!pickd) { log('這台電腦找不到可以寫程式的 AI 工具（claude、codex、gemini 都沒有）：本機開發先不動，其他照常。裝好其中一個並登入就會自動接上'); return { outcome: 'error', detail: 'no_coding_agent' } }
+      if (!pickd) { log(t('noCodingAgent')); return { outcome: 'error', detail: 'no_coding_agent' } }
       agent = pickd
-      log(`寫程式的 AI 工具：自動選 ${agent}`)
+      log(t('autoAgent', { s: agent }))
     }
-    if (!DEV_AGENTS.includes(agent)) { log(`KIT_DEV_AGENT 只能 ${DEV_AGENTS.join('／')}`); return { outcome: 'error', detail: 'agent' } }
+    if (!DEV_AGENTS.includes(agent)) { log(t('badAgent', { s: DEV_AGENTS.join('／') })); return { outcome: 'error', detail: 'agent' } }
     if (agent !== 'claude' && env.KIT_DEV_AGENT_EXPERIMENTAL !== '1') {
-      log(`${agent} 是實驗性：它的沙箱擋不擋得住「讀專案外的檔案」（例如這台電腦的設定檔）沒有確認。要用請把工人跑在專用帳號或容器裡，並設定 KIT_DEV_AGENT_EXPERIMENTAL=1`)
+      log(t('experimental', { s: agent }))
       return { outcome: 'error', detail: 'agent_experimental' }
     }
     const binName = agent === 'claude' ? 'claude' : agent
     const claude = findBin(binName, env, agent === 'claude' ? env.CLAUDE_BIN : env[`${agent.toUpperCase()}_BIN`])
-    if (!claude) { log(`找不到 ${binName}（設 ${agent === 'claude' ? 'CLAUDE_BIN' : `${agent.toUpperCase()}_BIN`}）`); return { outcome: 'error', detail: binName } }
+    if (!claude) { log(t('binNotFound', { bin: binName, key: agent === 'claude' ? 'CLAUDE_BIN' : `${agent.toUpperCase()}_BIN` })); return { outcome: 'error', detail: binName } }
 
     try {
       const f = await api({ action: 'flag', key: 'ai_local_dev' })
-      if (f.on !== true) { log('開關 ai_local_dev 關著'); return { outcome: 'flag_off' } }
+      if (f.on !== true) { log(t('flagOff')); return { outcome: 'flag_off' } }
     } catch (e) {
-      log(`查開關失敗：${(e as Error).message}`)
+      log(t('flagFailed', { s: (e as Error).message }))
       return { outcome: 'error', detail: 'flag' }
     }
 
     const cur = (await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).trim()
-    if (cur !== branch) { log(`目前分支是 ${cur} 不是 ${branch}，不動`); return { outcome: 'wrong_branch' } }
+    if (cur !== branch) { log(t('wrongBranch', { cur, want: branch })); return { outcome: 'wrong_branch' } }
     const shared = (env.KIT_DEV_SHARED ?? '').split(/\s+/).filter(Boolean)
     if (shared.length) {
       const dirty = await changedPaths(repo, env, shared)
-      if (dirty.size) { log(`共用檔有沒 commit 的改動，這輪先不拿：${[...dirty].join(' ')}`); return { outcome: 'shared_dirty' } }
+      if (dirty.size) { log(t('sharedDirty', { s: [...dirty].join(' ') })); return { outcome: 'shared_dirty' } }
     }
 
     const claim = await api({ action: 'dev_claim', worker: hostname().split('.')[0].slice(0, 60) || 'worker' })
     const task = claim.task as DevTask | null | undefined
-    if (!task?.id) { log('沒有要做的'); return { outcome: 'idle' } }
+    if (!task?.id) { log(t('idle')); return { outcome: 'idle' } }
     const tid = String(task.id)
     const fails = Number(task.fails ?? 0)
-    log(`拿到 ${tid}（${task.type}，之前失敗 ${fails} 次）`)
+    log(t('claimed', { id: tid, type: task.type, fails }))
 
     const fail = async (reason: string): Promise<DevRunResult> => {
-      log(`失敗：${reason}`)
-      await api({ action: 'dev_fail', taskId: tid, reason: reason.slice(0, 900) }).catch((e) => log(`回報失敗也失敗：${(e as Error).message}`))
+      log(t('failed', { s: reason }))
+      await api({ action: 'dev_fail', taskId: tid, reason: reason.slice(0, 900) }).catch((e) => log(t('reportFailed', { s: (e as Error).message })))
       return { outcome: 'failed', taskId: tid, detail: reason }
     }
 
     hb = setInterval(() => { api({ action: 'dev_heartbeat', taskId: tid }).catch(() => undefined) }, 600_000)
 
     // 難度 → 模型（KIT_DEV_MODEL_LIGHT／STANDARD／HEAVY，預設 haiku／sonnet／opus；設成空字串＝用 claude 自己的預設）
-    const level = classifyDifficulty({ type: task.type, title: task.tool ?? null, payload: { ...(task.payload ?? {}), need: task.need ?? '' }, fails }).level
+    const level = classifyDifficulty({ type: task.type, title: task.tool ?? null, payload: { ...(task.payload ?? {}), need: task.need ?? '' }, fails }, {}, locale).level
     const modelEnv = { light: env.KIT_DEV_MODEL_LIGHT, standard: env.KIT_DEV_MODEL_STANDARD, heavy: env.KIT_DEV_MODEL_HEAVY }[level]
     const model = modelEnv ?? (agent === 'claude' ? { light: 'haiku', standard: 'sonnet', heavy: 'opus' }[level] : '')
-    log(`難度 ${level}${model ? `，用 ${model}` : ''}`)
+    log(t('level', { level, model }))
     const sandboxOn = (env.KIT_DEV_SANDBOX ?? 'on').toLowerCase() !== 'off'
-    if (sandboxOn && process.platform === 'win32' && agent !== 'codex') return fail('原生 Windows 沒有 Claude Code 沙箱：請在 WSL2 裡跑工人，或設定 KIT_DEV_SANDBOX=off 明講自己承擔風險')
+    if (sandboxOn && process.platform === 'win32' && agent !== 'codex') return fail(t('noWinSandbox'))
     const domains = (env.KIT_DEV_ALLOWED_DOMAINS ?? 'registry.npmjs.org').split(/\s+/).filter(Boolean)
     const settingsFile = join(devDir, 'claude-settings.json')
     writeFileSync(settingsFile, JSON.stringify(sandboxOn ? devSandboxSettings(repo, devDir, domains) : { permissions: { deny: devDisallowedTools(devDir) } }, null, 2))
-    if (!sandboxOn) log('注意：KIT_DEV_SANDBOX=off，claude 跑的指令不在沙箱裡（測試程式讀得到這台電腦的檔案）')
+    if (!sandboxOn) log(t('sandboxOff'))
 
     const before = gitFingerprint(repo)
-    const prompt = devPrompt(task, repo, branch)
+    const prompt = devPrompt(task, repo, branch, locale)
     const lastMsgFile = join(devDir, 'logs', `${tid.replace(/[^A-Za-z0-9_-]/g, '_')}.last.txt`)
     const claudeArgs = [
       '-p', prompt,
@@ -244,7 +248,7 @@ export async function runDevOnce(o: DevRunOptions = {}): Promise<DevRunResult> {
     const r = await runProcess(claude, inv.args, { cwd: repo, env: cleanEnv(env, { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }), timeoutMs: maxMin * 60_000, input: inv.input })
     clearInterval(hb)
     hb = undefined
-    log(`claude 結束碼 ${r.code}${r.timedOut ? `（逾時 ${maxMin} 分鐘）` : ''}`)
+    log(t('exitCode', { code: r.code, timeout: r.timedOut ? t('timedOut', { min: maxMin }) : '' }))
     let text = r.stdout
     if (agent === 'codex') {
       try { text = readFileSync(lastMsgFile, 'utf8') } catch { /* 沒寫檔就用 stdout */ }
@@ -253,33 +257,33 @@ export async function runDevOnce(o: DevRunOptions = {}): Promise<DevRunResult> {
     } else try {
       const j = JSON.parse(r.stdout) as { result?: string; permission_denials?: { tool_name?: string; tool_input?: unknown }[] }
       text = String(j.result ?? r.stdout)
-      for (const x of (j.permission_denials ?? []).slice(0, 20)) log(`被擋：${x.tool_name} ${JSON.stringify(x.tool_input).slice(0, 200)}`)
+      for (const x of (j.permission_denials ?? []).slice(0, 20)) log(t('denied', { tool: String(x.tool_name), s: JSON.stringify(x.tool_input).slice(0, 200) }))
     } catch { /* 不是 JSON 就用原文 */ }
     writeFileSync(join(devDir, 'logs', `${tid.replace(/[^A-Za-z0-9_-]/g, '_')}.out`), text)
 
-    if (gitFingerprint(repo) !== before) return fail('claude 跑完 .git 的設定或 hooks 被動過，整輪作廢（不 commit）；請人工檢查這個專案的 .git')
+    if (gitFingerprint(repo) !== before) return fail(t('gitTouched'))
     const res = parseDevResult(text)
-    if (!res) return fail(`claude 沒有回報結果（結束碼 ${r.code}${r.timedOut ? `，逾時 ${maxMin} 分鐘` : ''}）：${text.slice(-400).replace(/\s+/g, ' ')}`)
-    if (!res.ok) return fail(res.reason || '沒寫原因')
+    if (!res) return fail(t('noResult', { code: r.code, timeout: r.timedOut ? t('timedOutInner', { min: maxMin }) : '', tail: text.slice(-400).replace(/\s+/g, ' ') }))
+    if (!res.ok) return fail(res.reason || t('noReason'))
 
     const files = safeReportedFiles(repo, res.files)
-    if (files.rejected.length) log(`這些不收：${files.rejected.join('、')}`)
-    if (!files.ok.length) return fail('回報的檔案清單是空的（或全部不合格：資料夾、專案外、.git、.env、連結）')
+    if (files.rejected.length) log(t('rejected', { s: files.rejected.join(t('listSep')) }))
+    if (!files.ok.length) return fail(t('noFiles'))
     const changed = await changedPaths(repo, env, files.ok)
     const toCommit = files.ok.filter((f) => changed.has(f))
-    if (!toCommit.length) return fail('回報的檔案都沒有改動')
+    if (!toCommit.length) return fail(t('noChanges'))
 
     if (env.KIT_DEV_CHECK) {
       // 收尾檢查跑的是專案（含 claude 剛寫的）程式碼：一樣用乾淨環境，拿不到工人的金鑰
       const c = await runProcess(env.KIT_DEV_CHECK, [], { cwd: repo, env: cleanEnv(env, { CI: '1' }), timeoutMs: 30 * 60_000, shell: true })
-      if (c.code !== 0) return fail(`收尾檢查沒過（${env.KIT_DEV_CHECK}）：${(c.stdout + c.stderr).slice(-600).replace(/\s+/g, ' ')}`)
-      if (gitFingerprint(repo) !== before) return fail('收尾檢查跑完 .git 的設定或 hooks 被動過，整輪作廢（不 commit）')
-      log('收尾檢查通過')
+      if (c.code !== 0) return fail(t('checkFailed', { cmd: env.KIT_DEV_CHECK, s: (c.stdout + c.stderr).slice(-600).replace(/\s+/g, ' ') }))
+      if (gitFingerprint(repo) !== before) return fail(t('checkGitTouched'))
+      log(t('checkPassed'))
     }
 
-    const msg = `${(res.message ?? '').split('\n')[0].slice(0, 200) || `技術長本機開發：${task.type}`}
+    const msg = `${(res.message ?? '').split('\n')[0].slice(0, 200) || t('commitFallback', { type: task.type })}
 
-收件匣 ${task.type} ${tid}：技術長在本機用訂閱做（ai-team-kit worker dev），上線後原任務自動接著做。
+${t('commitBody', { type: task.type, id: tid })}
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
     const msgFile = join(devDir, 'logs', `${tid.replace(/[^A-Za-z0-9_-]/g, '_')}.msg`)
@@ -288,15 +292,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
       await git(repo, ['add', '--', ...toCommit], env)
       await git(repo, ['commit', '--no-verify', '-q', '-F', msgFile, '--', ...toCommit], env)
     } catch (e) {
-      return fail(`git commit 失敗：${(e as Error).message}`)
+      return fail(t('commitFailed', { s: (e as Error).message }))
     }
     const sha = (await git(repo, ['rev-parse', 'HEAD'], env)).trim()
     const done = await api({ action: 'dev_done', taskId: tid, commit: sha, summary: String(res.summary ?? '').slice(0, 1400), files: toCommit })
-    log(`回報：${JSON.stringify(done)}`)
-    log(`做好 commit ${sha}（等老闆推版上線）`)
+    log(t('reported', { s: JSON.stringify(done) }))
+    log(t('committed', { s: sha }))
     return { outcome: 'committed', taskId: tid, commit: sha }
   } catch (e) {
-    log(`出錯：${(e as Error).message}`)
+    log(t('error', { s: (e as Error).message }))
     return { outcome: 'error', detail: (e as Error).message }
   } finally {
     if (hb) clearInterval(hb)

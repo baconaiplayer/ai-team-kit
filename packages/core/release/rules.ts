@@ -13,6 +13,8 @@
  * 退版：那一期標「已退回」；修好後 24～48 小時內補上線；同一件退兩次重新檢討做法（照樣自動重試）、退三次暫停排進下一個上線日。
  */
 import { wallClock, ymdIn, zonedToUtc } from '../time'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export interface ReleaseConfig {
   cadence: { anchor: string; days?: number; releaseHour?: number; timezone: string }
@@ -79,7 +81,8 @@ const DOC_RE = /(\.md$|^docs\/)/
 export const isDocsOnly = (c: Pick<RelCommit, 'files'>) => c.files.every((f) => DOC_RE.test(f))
 export const normTitle = (t: string) => t.replace(/[\s「」『』（）()【】，,。．.、：:！!？?]/g, '').toLowerCase()
 
-export function createReleaseRules(cfg: ReleaseConfig) {
+export function createReleaseRules(cfg: ReleaseConfig, locale: Locale = 'zh-TW') {
+  const t$ = tr(M, locale)
   const tz = cfg.cadence.timezone
   const days = cfg.cadence.days ?? 14
   const hour = cfg.cadence.releaseHour ?? 4
@@ -88,7 +91,7 @@ export function createReleaseRules(cfg: ReleaseConfig) {
   const schedTypes = cfg.scheduledTaskTypes ?? ['dev_request']
   const [offA, offB] = cfg.offPeakHours ?? [3, 6]
   const maxPerDay = cfg.maxPerDay ?? 3
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(cfg.cadence.anchor)) throw new Error(`上線日錨點要是 YYYY-MM-DD：${cfg.cadence.anchor}`)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cfg.cadence.anchor)) throw new Error(t$('badAnchor', { anchor: cfg.cadence.anchor }))
   const anchorMs = Date.parse(`${cfg.cadence.anchor}T00:00:00Z`)
 
   const slotDate = (k: number) => new Date(anchorMs + k * days * DAY).toISOString().slice(0, 10)
@@ -127,27 +130,27 @@ export function createReleaseRules(cfg: ReleaseConfig) {
   function commitBlock(c: RelCommit, i: ReleaseInput): StopInfo | null {
     const stop = (kind: StopInfo['kind'], reason: string): StopInfo => ({ sha: c.sha, title: c.title, kind, reason })
     if (c.release) return null
-    if (!c.taskIds.length) return stop('owner', '沒有任務標記（老闆交辦或手動的改動），照舊等老闆說推')
+    if (!c.taskIds.length) return stop('owner', t$('stopOwner'))
     const ts = c.taskIds.map((id) => i.tasks[id]).filter(Boolean) as RelTask[]
     const sched = ts.filter(isScheduled)
     if (sched.length) {
       for (const t of sched) {
-        if (i.mode === 'hotfix') return stop('scheduled', `排程項目「${t.title}」，等上線日 ${t.releaseDate ?? ''}`.trim())
-        if (t.releaseDate !== i.releaseDate) return stop('scheduled', `「${t.title}」排在 ${t.releaseDate ?? '還沒排'} 上線`)
-        if (t.paused) return stop('not_ready', `「${t.title}」退版三次，暫停重新規劃`)
-        if (t.culprit) return stop('not_ready', `「${t.title}」是上次退版的原因，等下一個上線日`)
-        if (t.status !== 'done') return stop('not_ready', `「${t.title}」還沒做完`)
-        if (t.needsUi && !t.designApproved) return stop('not_ready', `「${t.title}」設計主管還沒審過`)
+        if (i.mode === 'hotfix') return stop('scheduled', t$('stopScheduledHotfix', { title: t.title, date: t.releaseDate ?? '' }))
+        if (t.releaseDate !== i.releaseDate) return stop('scheduled', t$('stopScheduledOther', { title: t.title, date: t.releaseDate ?? null }))
+        if (t.paused) return stop('not_ready', t$('stopPaused', { title: t.title }))
+        if (t.culprit) return stop('not_ready', t$('stopCulprit', { title: t.title }))
+        if (t.status !== 'done') return stop('not_ready', t$('stopNotDone', { title: t.title }))
+        if (t.needsUi && !t.designApproved) return stop('not_ready', t$('stopNoDesign', { title: t.title }))
       }
       return null
     }
     if (ts.some(isFixTask)) {
-      if (c.risk === 'high' && !i.offPeak && i.mode === 'hotfix') return stop('off_peak', '高風險的問題修正，等離峰再推')
+      if (c.risk === 'high' && !i.offPeak && i.mode === 'hotfix') return stop('off_peak', t$('stopOffPeak'))
       return null
     }
     if (c.risk === 'low') return null
     if (i.approvedHotfix.includes(c.sha)) return null
-    return stop('high', `高風險新功能（${(c.reasons ?? []).slice(0, 3).join('、') || '判不出來'}），自動排進下一個上線日`)
+    return stop('high', t$('stopHigh', { reasons: (c.reasons ?? []).slice(0, 3).join(t$('listSep')) }))
   }
 
   function windowOk(commits: RelCommit[], k: number, results: Record<string, string>): boolean {
@@ -166,17 +169,17 @@ export function createReleaseRules(cfg: ReleaseConfig) {
       if (!ts.length || ts.some(isScheduled) || ts.some(isFixTask)) continue
       out.toSchedule.push({ sha: c.sha, title: c.title, reasons: c.reasons ?? [], taskIds: ts.map((t) => t.id) })
     }
-    if (!i.flagOn) { out.blocked.push(`自動上線開關（${SITE_AUTO_RELEASE_FLAG}）關著`); return out }
-    if (i.mode !== 'hotfix' && !i.releaseDate) { out.blocked.push('今天不是上線日'); return out }
-    if (i.mode === 'hotfix' && i.autoPushesToday >= maxPerDay) { out.blocked.push(`今天已自動推 ${i.autoPushesToday} 次（上限 ${maxPerDay}）`); return out }
-    if (i.mode === 'makeup' && !i.regressionFixed) { out.blocked.push('退版單還沒修好，不補上線'); return out }
+    if (!i.flagOn) { out.blocked.push(t$('blockedFlag', { flag: SITE_AUTO_RELEASE_FLAG })); return out }
+    if (i.mode !== 'hotfix' && !i.releaseDate) { out.blocked.push(t$('blockedNotDay')); return out }
+    if (i.mode === 'hotfix' && i.autoPushesToday >= maxPerDay) { out.blocked.push(t$('blockedMaxPerDay', { n: i.autoPushesToday, max: maxPerDay })); return out }
+    if (i.mode === 'makeup' && !i.regressionFixed) { out.blocked.push(t$('blockedRegression')); return out }
 
     let end = i.commits.length
     for (let k = 0; k < i.commits.length; k++) {
       const b = commitBlock(i.commits[k], i)
       if (b) { out.stop = b; end = k; break }
     }
-    if (out.stop) out.blocked.push(`停在 ${out.stop.sha.slice(0, 8)}「${out.stop.title}」：${out.stop.reason}`)
+    if (out.stop) out.blocked.push(t$('blockedStop', { sha: out.stop.sha.slice(0, 8), title: out.stop.title, reason: out.stop.reason }))
     let pushIdx = -1
     let sawCode = false
     for (let k = end - 1; k >= 0; k--) {
@@ -189,11 +192,11 @@ export function createReleaseRules(cfg: ReleaseConfig) {
         while (pushIdx + 1 < end && isDocsOnly(i.commits[pushIdx + 1])) pushIdx++
         break
       }
-      if (k === end - 1 || out.blocked.length === (out.stop ? 1 : 0)) out.blocked.push(`${i.commits[k].sha.slice(0, 8)} ${ci ? '' : 'CI 還沒綠'}${!ci && !smoke ? '、' : ''}${smoke ? '' : '冒煙測還沒過'}`)
+      if (k === end - 1 || out.blocked.length === (out.stop ? 1 : 0)) out.blocked.push(`${i.commits[k].sha.slice(0, 8)} ${ci ? '' : t$('ciNotGreen')}${!ci && !smoke ? t$('listSep') : ''}${smoke ? '' : t$('smokeNotPassed')}`)
     }
     if (!sawCode && end > 0) pushIdx = end - 1
     if (pushIdx >= 0) out.push = { sha: i.commits[pushIdx].sha, full: pushIdx === i.commits.length - 1, index: pushIdx }
-    else if (!out.blocked.length) out.blocked.push(i.commits.length ? '沒有可以推的 commit' : '開發分支跟正式站一樣，沒有新東西')
+    else if (!out.blocked.length) out.blocked.push(i.commits.length ? t$('noPushable') : t$('nothingNew'))
 
     const pushed = new Set(i.commits.slice(0, pushIdx + 1).flatMap((c) => c.taskIds))
     const anyCommit = new Set(i.commits.flatMap((c) => c.taskIds))
@@ -203,22 +206,22 @@ export function createReleaseRules(cfg: ReleaseConfig) {
         if (i.mode === 'makeup') continue
         const own = i.commits.filter((c) => c.taskIds.includes(t.id))
         const blockOwn = own.map((c) => commitBlock(c, i)).find(Boolean)
-        const reason = t.paused ? '退版三次，暫停重新規劃'
-          : t.status !== 'done' ? '還沒做完'
-          : t.needsUi && !t.designApproved ? '設計主管還沒審過'
-          : !own.length && !anyCommit.has(t.id) ? '找不到這件的 commit（commit 訊息要帶任務標記）'
+        const reason = t.paused ? t$('deferPaused')
+          : t.status !== 'done' ? t$('deferNotDone')
+          : t.needsUi && !t.designApproved ? t$('deferNoDesign')
+          : !own.length && !anyCommit.has(t.id) ? t$('deferNoCommit')
           : blockOwn ? blockOwn.reason
-          : out.stop ? `排在前面的「${out.stop.title}」擋住：${out.stop.reason}`
-          : 'CI 或冒煙測還沒過'
+          : out.stop ? t$('deferBlockedBy', { title: out.stop.title, reason: out.stop.reason })
+          : t$('deferCiSmoke')
         out.defer.push({ taskId: t.id, title: t.title, reason })
       }
     }
-    if (!out.push && i.mode === 'release' && !out.defer.length && i.dueTasks.length) out.defer = i.dueTasks.map((t) => ({ taskId: t.id, title: t.title, reason: '這次沒有推' }))
+    if (!out.push && i.mode === 'release' && !out.defer.length && i.dueTasks.length) out.defer = i.dueTasks.map((t) => ({ taskId: t.id, title: t.title, reason: t$('deferNotPushed') }))
     out.pushedHigh = i.commits.slice(0, pushIdx + 1).filter((c) => c.risk === 'high' && !c.release).map((c) => ({ sha: c.sha, title: c.title, files: c.files.slice(0, 20), reasons: c.reasons ?? [] }))
     return out
   }
 
-  return { tz, days, hour, maxPerDay, slotDate, releaseAt, isReleaseDate, onOrAfter, after, horizon, releaseDayNow, isOffPeak, isFixTask, isScheduled, commitBlock, decideRelease, trailerPrefix: cfg.trailerPrefix ?? 'Team' }
+  return { locale, tz, days, hour, maxPerDay, slotDate, releaseAt, isReleaseDate, onOrAfter, after, horizon, releaseDayNow, isOffPeak, isFixTask, isScheduled, commitBlock, decideRelease, trailerPrefix: cfg.trailerPrefix ?? 'Team' }
 }
 export type ReleaseRules = ReturnType<typeof createReleaseRules>
 
@@ -236,12 +239,12 @@ export interface PlanChange { at: string; kind: 'defer' | 'remove' | 'add' | 'ro
 export interface PlanLike { period: string; date: string; items: { title: string; [k: string]: unknown }[]; changes?: PlanChange[]; [k: string]: unknown }
 
 /** 把一件從這期搬到下一期：兩邊都記異動與原因（原因沒寫不准搬） */
-export function applyDefer(cur: PlanLike, next: PlanLike | null, nextSlot: { period: string; date: string }, title: string, reason: string, by: string, at = new Date().toISOString()): { cur: PlanLike; next: PlanLike } {
-  if (!reason.trim()) throw new Error('延期一定要寫原因')
+export function applyDefer(cur: PlanLike, next: PlanLike | null, nextSlot: { period: string; date: string }, title: string, reason: string, by: string, at = new Date().toISOString(), locale: Locale = 'zh-TW'): { cur: PlanLike; next: PlanLike } {
+  if (!reason.trim()) throw new Error(tr(M, locale)('deferNeedReason'))
   const k = normTitle(title)
   const item = cur.items.find((x) => normTitle(String(x.title)) === k)
   const curOut: PlanLike = { ...cur, items: cur.items.filter((x) => normTitle(String(x.title)) !== k), changes: [...(cur.changes ?? []), { at, kind: 'defer', title, from: cur.period, to: nextSlot.period, reason, by }] }
-  const base: PlanLike = next ?? { period: nextSlot.period, date: nextSlot.date, level: 'rough', theme: '（延期項目，等規劃）', goals: [], ideas: [], items: [] }
+  const base: PlanLike = next ?? { period: nextSlot.period, date: nextSlot.date, level: 'rough', theme: tr(M, locale)('deferTheme'), goals: [], ideas: [], items: [] }
   const moved = { ...(item ?? { title, why: '', detail: '', expected: '' }), deferred_from: cur.period, defer_reason: reason }
   return {
     cur: curOut,
@@ -250,10 +253,10 @@ export function applyDefer(cur: PlanLike, next: PlanLike | null, nextSlot: { per
 }
 
 /** 重新規劃時被拿掉的件：一定要有原因 */
-export function removedChanges(prev: { title: string }[], next: { title: string }[], dropped: { title: string; reason: string }[], by: string, at = new Date().toISOString()): PlanChange[] {
+export function removedChanges(prev: { title: string }[], next: { title: string }[], dropped: { title: string; reason: string }[], by: string, at = new Date().toISOString(), locale: Locale = 'zh-TW'): PlanChange[] {
   const keep = new Set(next.map((x) => normTitle(x.title)))
   const why = new Map(dropped.map((d) => [normTitle(d.title), d.reason]))
-  return prev.filter((x) => !keep.has(normTitle(x.title))).map((x) => ({ at, kind: 'remove' as const, title: x.title, reason: why.get(normTitle(x.title)) || '重新規劃時拿掉（沒寫原因）', by }))
+  return prev.filter((x) => !keep.has(normTitle(x.title))).map((x) => ({ at, kind: 'remove' as const, title: x.title, reason: why.get(normTitle(x.title)) || tr(M, locale)('removedNoReason'), by }))
 }
 
 // ─────────────────────────────── 退版 ───────────────────────────────

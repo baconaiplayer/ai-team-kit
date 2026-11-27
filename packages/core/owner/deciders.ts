@@ -6,6 +6,8 @@
  *   只有一人在場 → 他一人就生效。按的人一定算在場。
  * 會議外（待確認清單）：任何一位決定人按了就生效。
  */
+import type { Locale } from '../i18n'
+
 export const PRESENT_MS = 15_000
 
 export type VoteAction = 'approve' | 'reject' | 'revise'
@@ -19,7 +21,7 @@ export function isDecider(deciders: readonly string[], username: string | null |
   return !!username && deciders.includes(username)
 }
 
-export function voteOutcome(votes: Record<string, Vote>, present: string[], deciders: readonly string[]): VoteOutcome {
+export function voteOutcome(votes: Record<string, Vote>, present: string[], deciders: readonly string[], locale: Locale = 'zh-TW'): VoteOutcome {
   const voters = Object.keys(votes).filter((v) => isDecider(deciders, v))
   const inRoom = [...new Set([...present.filter((p) => isDecider(deciders, p)), ...voters])]
   const acts = [...new Set(voters.map((v) => votes[v].action))]
@@ -27,7 +29,7 @@ export function voteOutcome(votes: Record<string, Vote>, present: string[], deci
   const waiting = inRoom.filter((d) => !votes[d])
   if (waiting.length) return { kind: 'wait', waitingFor: waiting }
   if (!acts.length) return { kind: 'wait', waitingFor: inRoom }
-  const note = voters.map((v) => votes[v].note?.trim()).filter(Boolean).join('；')
+  const note = voters.map((v) => votes[v].note?.trim()).filter(Boolean).join(locale === 'en' ? '; ' : '；')
   return { kind: 'execute', action: acts[0], note }
 }
 

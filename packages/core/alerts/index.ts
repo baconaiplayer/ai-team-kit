@@ -15,9 +15,11 @@ import { featureFlagOn } from '../flags'
 import type { OwnerAlertRow, PushSubRow } from '../store/types'
 import { ymdIn } from '../time'
 import {
-  CORE_ALERT_KINDS, DEFAULT_ALERT_CLOCK, DEFAULT_PREFS, decideRaise, decideRecover, digestDue, pushDueAt, pushPayload, shouldPush,
+  coreAlertKinds, DEFAULT_ALERT_CLOCK, DEFAULT_PREFS, STILL_PREFIX, decideRaise, decideRecover, digestDue, pushDueAt, pushPayload, shouldPush,
   type AlertClock, type AlertLevel, type AlertPhase, type KindRule, type Prefs,
 } from './rules'
+import { tr } from '../i18n'
+import { M } from './messages'
 
 export * from './rules'
 export { coreAlertSources, type CoreSourceOptions } from './sources'
@@ -78,7 +80,9 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
   const store = core.store
   const now = o.now ?? (() => new Date())
   const recipients = [...core.project.deciders]
-  const kinds = { ...CORE_ALERT_KINDS, ...(o.kinds ?? {}) }
+  const lang = core.project.locale
+  const tx = tr(M, lang)
+  const kinds = { ...coreAlertKinds(lang), ...(o.kinds ?? {}) }
   const ruleOf = (kind: string): KindRule => kinds[kind] ?? { level: 'day', repeatHourly: false, recoverMsg: false, label: kind }
   const clock: AlertClock = { timezone: core.project.timezone, ...DEFAULT_ALERT_CLOCK, ...(o.clock ?? {}) }
   const url = o.url ?? ((id: number) => `/office?pm=alert:${id}`)
@@ -107,7 +111,7 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
     const action = decideRaise(prev, i.fingerprint ?? null, ruleOf(i.kind), i.now ?? now())
     if (action === 'skip') return { action }
     const isNew = action === 'new'
-    const title = action === 'repeat' ? `仍未恢復：${i.title}` : i.title
+    const title = action === 'repeat' ? tx('stillDown', { title: i.title }) : i.title
     return { action, alert: await insert({ ...i, title, phase: isNew ? 'alert' : 'update', refersTo: isNew ? null : prev!.id, rootId: isNew ? null : rootOf(prev!) }) }
   }
 
@@ -116,7 +120,7 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
     const prev = await latest(key)
     const action = decideRecover(prev, ruleOf(kind))
     if (action === 'skip') return action
-    await insert({ kind, key, title: title ?? `已恢復：${prev!.title.replace(/^(仍未恢復：)+/, '')}`, body: body ?? '', level: prev!.level, phase: 'recovered', refersTo: prev!.id, rootId: rootOf(prev!), hidden: action === 'silent', now: at })
+    await insert({ kind, key, title: title ?? tx('recovered', { title: prev!.title.replace(STILL_PREFIX, '') }), body: body ?? '', level: prev!.level, phase: 'recovered', refersTo: prev!.id, rootId: rootOf(prev!), hidden: action === 'silent', now: at })
     return action
   }
 
@@ -165,7 +169,7 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
         const ref = (await store.listAlerts({ id: a.refers_to, limit: 1 }))[0]
         if ((ref?.push_result as { reason?: string } | null)?.reason === 'resolved_before_push') { await skip(a, 'resolved_before_push'); continue }
       }
-      const payload = pushPayload(a, url)
+      const payload = pushPayload(a, url, lang)
       const sent: Record<string, number> = {}, skipped: Record<string, string> = {}, errs: string[] = []
       for (const u of a.recipients) {
         const d = shouldPush({ level: a.level, phase: a.phase, prefs: await prefsOf(u), lastPushedAt: await lastPushedTo(a.dedup_key, u, a.id), now: t })
@@ -200,7 +204,7 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
         down: async (kind, key, title, body) => { const r = await resolve(kind, key, title, body, t); if (r !== 'skip') out.resolved.push(`${key}:${r}`) },
       }
       for (const s of o.sources ?? []) {
-        try { await s.collect(ctx) } catch (e) { out.errors.push(`${s.name}：${(e as Error).message.slice(0, 120)}`) }
+        try { await s.collect(ctx) } catch (e) { out.errors.push(tx('sourceError', { name: s.name, msg: (e as Error).message.slice(0, 120) })) }
       }
       if (isDigest) await store.setSetting('system', 'owner_alerts_digest', { date: ymdIn(clock.timezone, t.getTime()) }, 'owner_alerts')
     }
@@ -232,11 +236,11 @@ export function createOwnerAlerts(o: OwnerAlertsOptions) {
   /** PM 當背景：近 7 天這個帳號看得到的通報，最多 n 則，舊的在前 */
   async function recentForPm(username: string, n = 5) {
     const rows = await listFor(username, { since: new Date(now().getTime() - 7 * 86_400_000).toISOString() })
-    return rows.slice(0, n).reverse().map((r) => ({ text: `【通報】${r.title}`, reply: r.body.slice(0, 400), at: r.occurred_at }))
+    return rows.slice(0, n).reverse().map((r) => ({ text: tx('tagged', { tag: tx('tagAlert'), title: r.title }), reply: r.body.slice(0, 400), at: r.occurred_at }))
   }
 
   const subscribe = async (p: { username: string; endpoint: string; keys: Record<string, unknown>; ua?: string | null }) => {
-    if (!recipients.includes(p.username)) throw new Error('只有決定人可以訂閱老闆通報')
+    if (!recipients.includes(p.username)) throw new Error(tx('onlyDeciders'))
     return store.upsertPushSub({ username: p.username, endpoint: p.endpoint, keys: p.keys, user_agent: p.ua?.slice(0, 300) ?? null })
   }
 

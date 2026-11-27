@@ -9,6 +9,8 @@
  */
 import type { AgentCore } from '../agentCore/core'
 import type { Difficulty } from '../models'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 import type { AiCapRow, Store } from '../store/types'
 import { dayStartIso, monthStartIso, ymdIn } from '../time'
 
@@ -23,6 +25,8 @@ export interface AiGuardOptions {
   defaults?: Partial<Pick<AiCapRow, 'day_calls' | 'month_calls' | 'day_usd' | 'month_usd'>>
   /** 只算這一類用途（例：'team:'）；沒給算全部 */
   purposePrefix?: string
+  /** 記帳時失敗原因的預設字用哪種語言（預設 zh-TW） */
+  locale?: Locale
   now?: () => Date
 }
 
@@ -104,7 +108,7 @@ export function createAiGuard(o: AiGuardOptions) {
       await o.store.insertAiCall({
         agent_id: p.agentId, purpose: p.purpose, via, model: p.model ?? null, cost_usd: via === 'api' ? Math.max(0, Number(p.costUsd) || 0) : 0,
         difficulty: p.difficulty ?? null, input_tokens: p.inputTokens ?? null, output_tokens: p.outputTokens ?? null,
-        ok: failed ? false : (p.ok ?? null), task_type: p.taskType ?? null, error: failed ? String(p.error).slice(0, 300) || '失敗' : null,
+        ok: failed ? false : (p.ok ?? null), task_type: p.taskType ?? null, error: failed ? String(p.error).slice(0, 300) || tr(M, o.locale ?? 'zh-TW')('aiFailed') : null,
       }).catch(() => {})
     },
     /**
@@ -120,7 +124,7 @@ export function createAiGuard(o: AiGuardOptions) {
       if (pending.some((a) => a.action === 'raise_ai_cap' && (a.input as { month?: string } | null)?.month === cap.month)) return 'pending'
       const step = p.stepUsd ?? 30
       const r = await core.act(p.agentId ?? 'budget', 'raise_ai_cap', { month: cap.month, fromUsd: cap.month_usd, toUsd: cap.month_usd + step, spentUsd: u.monthUsd }, {
-        summary: `AI 呼叫本月已花 US$${u.monthUsd.toFixed(2)}，到上限 US$${cap.month_usd}。同意＝本月再加 US$${step}；不同意＝這個月只跑規則型的處理`,
+        summary: tr(M, core.project.locale)('raiseCap', { spent: u.monthUsd.toFixed(2), cap: cap.month_usd, step }),
         approvalTtlMs: 3 * 86_400_000,
       })
       return r.status === 'awaiting_approval' ? r.shortCode : r.status

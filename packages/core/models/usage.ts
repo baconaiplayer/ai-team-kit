@@ -9,6 +9,8 @@
  * 建議怎麼套：專案改 aiteam.config.ts 的 difficulty.byType（例：byType: { faq_reply: 'standard' }），核心不會自己改。
  */
 import type { Store } from '../store/types'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 import { CORE_DIFFICULTY_BY_TYPE, DIFFICULTIES, harder, isDifficulty, type Difficulty, type DifficultyRules } from './index'
 
 export interface UsageBucket {
@@ -67,7 +69,7 @@ const diffOf = (v: unknown): DifficultyKey => (isDifficulty(v) ? v : 'unknown')
 const DIFF_ORDER: DifficultyKey[] = [...DIFFICULTIES, 'unknown']
 
 /** 期間 [since, until) 的 AI 用量；until 沒給＝到現在 */
-export async function usageReport(store: Store, q: { since: string; until?: string; topAgents?: number }): Promise<UsageReport> {
+export async function usageReport(store: Store, q: { since: string; until?: string; topAgents?: number; locale?: Locale }): Promise<UsageReport> {
   const until = q.until ?? new Date().toISOString()
   const rows = await store.listAiCalls({ since: q.since, until })
   const total = emptyBucket()
@@ -84,7 +86,7 @@ export async function usageReport(store: Store, q: { since: string; until?: stri
     const d = diffOf(r.difficulty)
     add(total, r)
     add(get(byDiff, d, () => ({ ...emptyBucket(), difficulty: d })), r)
-    const model = r.model ?? '（沒拿到回答）'
+    const model = r.model ?? tr(M, q.locale ?? 'zh-TW')('noAnswer')
     add(get(byModel, model, () => ({ ...emptyBucket(), model })), r)
     add(get(byAgent, r.agent_id, () => ({ ...emptyBucket(), agentId: r.agent_id })), r)
     if (r.task_type) add(get(byType, `${r.task_type}\u0000${d}`, () => ({ ...emptyBucket(), taskType: r.task_type!, difficulty: d })), r)
@@ -133,7 +135,8 @@ const pct = (n: number) => `${Math.round(n * 100)}%`
  * 從用量報表找出「這種任務分錯難度」：簡單／一般那一級常失敗 → 建議升；困難那一級幾乎都成功 → 建議試著降。
  * 只給建議（週報裡列），不自動改；專案照建議改 difficulty.byType。一種任務類型最多一則（升級優先）。
  */
-export function difficultyTuning(report: Pick<UsageReport, 'byTaskType'>, rules: TuningRules = {}): TuningSuggestion[] {
+export function difficultyTuning(report: Pick<UsageReport, 'byTaskType'>, rules: TuningRules = {}, locale: Locale = 'zh-TW'): TuningSuggestion[] {
+  const m = tr(M, locale)
   const failRate = rules.failRate ?? 0.3
   const minSamples = rules.minSamples ?? 10
   const keepRate = rules.downgradeOkRate ?? 0.95
@@ -159,14 +162,14 @@ export function difficultyTuning(report: Pick<UsageReport, 'byTaskType'>, rules:
       if (now && DIFFICULTIES.indexOf(now) >= DIFFICULTIES.indexOf(to)) continue
       const b = lv[failing]!
       const rate = Math.round(failShare(b) * 1000) / 1000
-      out.push({ taskType, from: failing, to, kind: 'upgrade', samples: known(b), rate, text: `任務類型 ${taskType} 在 ${failing} 失敗率 ${pct(rate)}（${known(b)} 次），建議改 ${to}` })
+      out.push({ taskType, from: failing, to, kind: 'upgrade', samples: known(b), rate, text: m('tuneUp', { type: taskType, from: failing, rate: pct(rate), n: known(b), to }) })
       continue
     }
     const h = lv.heavy
     if (h && known(h) >= downMin && h.ok / known(h) >= keepRate - 1e-9) {
       const now = mapped[taskType]
       if (now && now !== 'heavy') continue // 已經改掉了
-      out.push({ taskType, from: 'heavy', to: 'standard', kind: 'downgrade', samples: known(h), rate: h.okRate!, text: `任務類型 ${taskType} 在 heavy 成功率 ${pct(h.okRate!)}（${known(h)} 次），可以試著改 standard（省額度）` })
+      out.push({ taskType, from: 'heavy', to: 'standard', kind: 'downgrade', samples: known(h), rate: h.okRate!, text: m('tuneDown', { type: taskType, rate: pct(h.okRate!), n: known(h) }) })
     }
   }
   return out
@@ -174,30 +177,31 @@ export function difficultyTuning(report: Pick<UsageReport, 'byTaskType'>, rules:
 
 // ─────────────────────────────── 週報文字 ───────────────────────────────
 
-const LABEL: Record<DifficultyKey, string> = { light: '簡單', standard: '一般', heavy: '困難', unknown: '舊資料' }
+const LABEL_KEY = { light: 'uLight', standard: 'uStandard', heavy: 'uHeavy', unknown: 'uUnknown' } as const
 const tok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
-const rateText = (b: UsageBucket) => (b.okRate == null ? '' : `成功 ${pct(b.okRate)}`)
 const usd = (n: number) => (n > 0 ? `US$${n.toFixed(2)}` : '')
-const parts = (...xs: string[]) => xs.filter(Boolean).join('、')
 
 /** 週報的 AI 用量那一段（短、中文）；期間沒有呼叫回空陣列 */
-export function usageWeeklyLines(r: UsageReport, suggestions: TuningSuggestion[] = [], o: { label?: string } = {}): string[] {
+export function usageWeeklyLines(r: UsageReport, suggestions: TuningSuggestion[] = [], o: { label?: string; locale?: Locale } = {}): string[] {
   if (!r.total.calls) return []
+  const m = tr(M, o.locale ?? 'zh-TW')
+  const parts = (...xs: string[]) => xs.filter(Boolean).join(m('listSep'))
+  const rateText = (b: UsageBucket) => (b.okRate == null ? '' : m('okRate', { s: pct(b.okRate) }))
   const t = r.total
   const lines = [
-    `${o.label ?? 'AI 用量'}：${parts(`${t.calls} 次`, rateText(t), usd(t.costUsd), t.inputTokens || t.outputTokens ? `token 進 ${tok(t.inputTokens)}／出 ${tok(t.outputTokens)}` : '')}`,
-    `・難度：${r.byDifficulty.map((b) => `${LABEL[b.difficulty]} ${b.calls} 次${b.okRate == null ? '' : `（${pct(b.okRate)}）`}`).join('、')}`,
-    `・模型：${r.byModel.slice(0, 3).map((b) => `${b.model} ${parts(`${b.calls} 次`, usd(b.costUsd))}`).join('；')}`,
-    `・用最多：${r.byAgent.slice(0, 3).map((b) => `${b.agentId} ${parts(`${b.calls} 次`, usd(b.costUsd))}`).join('；')}`,
+    m('head', { label: o.label ?? m('usageLabel'), s: parts(m('calls', { n: t.calls }), rateText(t), usd(t.costUsd), t.inputTokens || t.outputTokens ? m('tokens', { i: tok(t.inputTokens), o: tok(t.outputTokens) }) : '') }),
+    m('byDiff', { s: r.byDifficulty.map((b) => m('diffItem', { label: m(LABEL_KEY[b.difficulty]), n: b.calls, rate: b.okRate == null ? '' : pct(b.okRate) })).join(m('listSep')) }),
+    m('byModel', { s: r.byModel.slice(0, 3).map((b) => `${b.model} ${parts(m('calls', { n: b.calls }), usd(b.costUsd))}`).join(m('itemSep')) }),
+    m('byAgent', { s: r.byAgent.slice(0, 3).map((b) => `${b.agentId} ${parts(m('calls', { n: b.calls }), usd(b.costUsd))}`).join(m('itemSep')) }),
   ]
   if (suggestions.length) {
-    lines.push('建議調難度（改 aiteam.config.ts 的 difficulty.byType，核心不會自己改）：')
-    for (const s of suggestions.slice(0, 5)) lines.push(`・${s.text}`)
+    lines.push(m('tuneHead'))
+    for (const s of suggestions.slice(0, 5)) lines.push(m('bullet', { s: s.text }))
   }
   return lines
 }
 
 /** 整段文字版（給 CLI 或專案自己的週報用） */
-export function usageWeeklyText(r: UsageReport, suggestions: TuningSuggestion[] = []): string {
-  return usageWeeklyLines(r, suggestions).join('\n') || 'AI 用量：這段期間沒有呼叫'
+export function usageWeeklyText(r: UsageReport, suggestions: TuningSuggestion[] = [], locale: Locale = 'zh-TW'): string {
+  return usageWeeklyLines(r, suggestions, { locale }).join('\n') || tr(M, locale)('noCalls')
 }

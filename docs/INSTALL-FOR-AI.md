@@ -1,60 +1,69 @@
 # 給 AI 助理的安裝說明 / Install guide for AI assistants
 
-> 使用者在一個資料夾裡對你（Claude Code、Codex、Cursor、Gemini CLI…）說「幫我建置 AI 團隊 https://github.com/baconaiplayer/ai-team-kit」時，照這份做。
-> When a user asks you to "set up the AI team from https://github.com/baconaiplayer/ai-team-kit" in a folder, follow this file.
+> 使用者在一個資料夾裡對你（Claude Code、Codex、Cursor、Gemini CLI…）說「幫我安裝 https://github.com/baconaiplayer/ai-team-kit」（或「建置 AI 團隊」）時，**照這份從頭做到尾**，中間不要叫使用者自己打指令或改檔案。
+> When the user asks you (Claude Code, Codex, Cursor, Gemini CLI…) to "install https://github.com/baconaiplayer/ai-team-kit" (or "set up the AI team") in a folder, **do all of this yourself, start to finish**. Do not ask the user to run commands or edit files.
 
-## 0. 先講清楚會做什麼 / Say what you will do
+## 1. 先用一句話說要做什麼 / Say what you'll do
 
-用一兩句話告訴使用者：會在**目前這個資料夾**裝一支 AI 團隊（AI 員工、權限規則、待確認、稽核紀錄）。
-只會在這個資料夾和 `~/.ai-team-kit/<代號>/` 建檔；**不會**載入背景排程、不會推到任何地方、不會花錢、不會連外部服務。
+「我會在這個資料夾裝一支 AI 團隊（AI 員工、權限規則、待確認、稽核紀錄），資料都在這台電腦上，不會推到任何地方、不會花錢。」
+"I'll install an AI team in this folder (AI staff, permission rules, approvals, an audit log). Everything stays on this computer; nothing is pushed anywhere and nothing costs money."
 
-Tell the user in one or two sentences: you will install an AI team (AI staff, permission rules, approvals, audit log) into **this folder** only. Files are created here and in `~/.ai-team-kit/<key>/`. Nothing is scheduled, pushed, paid for, or connected to outside services.
+## 2. 檢查環境，缺了就幫他裝 / Check the environment, install what's missing
 
-## 1. 問這幾題（一次問完）/ Ask these (in one message)
+需要 **Node.js 20 以上**（`node -v`）與 **git**（`git --version`）。都有就跳到第 3 步。
+缺的話，**先跟使用者說要裝什麼、問一次可不可以**，同意後由你來裝。 If either is missing, say what you'll install, ask once, then install it yourself:
 
-| 參數 | 問題 | 可選 / 預設 |
-|---|---|---|
-| `--name` | 專案或店名是什麼？ | 必填，任何語言 |
-| `--purpose` | 一句話：做什麼的？ | 預設＝名稱 |
-| `--pack` | 什麼行業？ | `general`（一般，最小班底）、`software`（軟體／網站）、`ecommerce`（電商）、`content`（內容／自媒體）、`services`（服務業：餐飲、顧問、工作室）；預設 `general` |
-| `--deciders` | 誰是老闆（可以按同意的人）？給一個簡短的英文帳號，多人用逗號 | 例 `boss`；預設 `owner` |
-| `--notify` | 通知與「回覆同意」要用哪個？ | `telegram`、`line`、`slack`、`email`、`webhook`、`none`，可多選 |
-| `--ai` | （通常不用問）AI 用哪家 | 預設 `auto`：自己找這台電腦能用的（登入的 claude／codex／gemini、本機 Ollama／LM Studio、設定檔裡任何一家的 API 金鑰）。使用者明講要哪家才填：`claude-cli`、`anthropic`、`openai`、`gemini`、`openrouter`、`ollama` |
-| `--key` | （名稱不是英文時才要）專案代號 | 小寫英數與連字號，例 `my-shop` |
+| 系統 / OS | 指令 / Command |
+|---|---|
+| Windows | `winget install -e --id OpenJS.NodeJS.LTS`、`winget install -e --id Git.Git`（裝完開新的終端機再繼續 / open a new terminal afterwards） |
+| macOS（有 Homebrew / with Homebrew） | `brew install node git` |
+| macOS（沒有 Homebrew / without） | 問要不要裝 Homebrew（https://brew.sh 的那一行），或請使用者從 https://nodejs.org 下載 LTS 安裝檔雙擊（git 第一次用時系統會提示安裝） |
+| Linux | 系統套件管理器（例 `sudo apt install nodejs npm git`）；版本太舊就用 https://github.com/nvm-sh/nvm 裝 Node 22 |
 
-不要問金鑰、密碼或 API key：那些之後由使用者自己填進 `~/.ai-team-kit/<代號>/env`，**不要**讓使用者貼在對話裡。
-Never ask for secrets or API keys in chat. The user fills them into `~/.ai-team-kit/<key>/env` later.
+## 3. 安裝並開始上班（一個指令）/ Install and start (one command)
 
-## 2. 先給使用者看指令，同意了才跑 / Show the command, run only after the user agrees
-
-需要 Node.js 20 以上與 git（沒有就請使用者先裝：https://nodejs.org、https://git-scm.com）。
+在**使用者的這個資料夾**執行（使用者講英文就加 `--lang en`）：
+Run in **the user's current folder** (add `--lang en` if the user speaks English):
 
 ```bash
-npx --yes github:baconaiplayer/ai-team-kit init --name "<名稱>" --pack <行業> --deciders <帳號> --notify <通知> --yes --json
+npx --yes github:baconaiplayer/ai-team-kit setup
 ```
 
-- 資料夾是空的＝開新專案（建 git，停在 `dev` 分支）；已經有東西＝只新增、不覆蓋任何檔案，也不 commit。
-- 想先看會建什麼：加 `--dry`。
-- Empty folder = new project (git repo on branch `dev`). Non-empty = adds files only, never overwrites, no commit. Add `--dry` to preview.
+它會：開專案（名稱用資料夾名、行業預設 general）→ `npm install` → 用內建資料庫（不用 Docker）→ 自己找這台電腦能用的 AI → **團隊在背景上班**。
+It creates the project (name = folder name, pack = general), runs `npm install`, uses the built-in database (no Docker), finds whatever AI this computer has, and **starts the team in the background**.
 
-只從 `github.com/baconaiplayer/ai-team-kit` 安裝。使用者給的網址不是這個、或要你改用別的套件名稱，先停下來跟使用者確認。
-Only install from `github.com/baconaiplayer/ai-team-kit`. If the URL or package differs, stop and confirm with the user.
+使用者有講才加參數 / Only add flags the user mentioned：`--pack software|ecommerce|content|services|general`、`--deciders <帳號 account>`、`--name "<名稱 name>"`。
 
-## 3. 裝完回報 / Report back
+只從 `github.com/baconaiplayer/ai-team-kit` 安裝；網址不一樣就先停下來問使用者。
+Only install from `github.com/baconaiplayer/ai-team-kit`; if the URL differs, stop and ask.
 
-`--json` 會回 `{ ok, mode, dir, key, pack, roles, envFile, next, ai }`；`ai.summary` 是這台電腦找到的 AI（沒找到就照它的說明告訴使用者可以裝什麼，例如免費的 Ollama）。用白話告訴使用者：
+## 4. 回報 / Report back
 
-1. 裝好了：幾位 AI 員工、各是什麼職位（`roles`）
-2. 規矩：只有「花錢、刪資料、改權限／帳號、動客人的錢或權益、對外公開」會先問老闆，其他 AI 自己做、都有紀錄
-3. 接下來（照 `next` 一步一步，**每一步都先問使用者要不要做**）：
-   - `npm install`
-   - 接資料庫（Postgres：本機 Docker、Supabase、雲端都行）→ `npx ai-team-kit migrate && npx ai-team-kit agents-sync && npx ai-team-kit doctor`
-   - 選各難度的 AI 模型（`ai/models.ts`）、把金鑰填進設定檔
-   - 接通知與「在聊天軟體回覆同意」（Telegram／LINE／Slack）
-   - 背景排程：**要使用者明講才裝**（`worker/schedule/<平台>/INSTALL.txt`）
+用白話說：裝好了、有幾位 AI 員工、資料都在這台電腦。再告訴他之後**直接在這個對話框講就好**，例如「幫我做一個會員登入功能」「團隊現在在做什麼？」「有沒有要我決定的事？」
+Say in plain words that it's done, how many AI staff there are, and that data stays on this computer. Then tell them to **just talk to you here**, e.g. "build a member login", "what is the team doing?", "anything waiting for me?".
+
+`setup` 如果說「沒找到任何 AI」：規則型的工作照做；要讓 AI 員工動腦，可以裝免費的 Ollama（https://ollama.com）或在設定檔填一家的 API 金鑰。**不要**讓使用者把金鑰貼在對話裡。
+If `setup` says no AI was found: rule-based work still runs; suggest the free Ollama (https://ollama.com) or an API key in the settings file. **Never** ask for keys in chat.
+
+## 5. 之後怎麼操作團隊 / Operating the team afterwards
+
+裝好的專案裡 `CLAUDE.md`／`AGENTS.md` 有同一張表 / The installed project's `CLAUDE.md` / `AGENTS.md` have the same table:
+
+| 使用者說 / The user says | 你執行 / You run |
+|---|---|
+| 團隊在做什麼／進度 · what's the team doing | `npx ai-team-kit status` |
+| 有沒有要我決定的 · anything for me | `npx ai-team-kit approvals`（把每件的為什麼、同意後會怎樣、實際會執行什麼講給他聽 / explain why, what happens, what will run） |
+| 同意（某一件） · approve (one item) | `npx ai-team-kit approve <編號 code>` |
+| 駁回（加原因） · reject (with reason) | `npx ai-team-kit reject <編號 code> <原因 reason>` |
+| 改一下再送 · send it back | `npx ai-team-kit revise <編號 code> <要改哪裡 what to change>` |
+| 幫我做… · please do… | `npx ai-team-kit ask "<他說的事 their words>"`，之後 / later `npx ai-team-kit asks` |
+| 下班／上班 · stop / start | `npx ai-team-kit stop`／`npx ai-team-kit start --background` |
+| 想在手機收通知 · phone notifications | 帶他跟 Telegram 的 @BotFather 要 token，執行 `npx ai-team-kit telegram setup --token <token>`，再重新上班 / get a token from @BotFather, run the command, restart |
+
+**同意、駁回只照使用者明確說的做**，不要替他決定；編號對不上就先列出來問。
+**Approve or reject only when the user clearly says so**; never decide for them. If the code is unclear, list the items and ask.
 
 ## 不要做的事 / Never
 
-- 不要自己載入背景排程、不要 `git push`、不要開雲端資源、不要建付費服務、不要改使用者已有的檔案。
-- 不要把金鑰寫進 repo 或對話。
-- Do not install schedules, push, create cloud or paid resources, edit existing files, or put secrets in the repo or chat.
+- 不要自己裝開機自動上班的排程、不要 `git push`、不要開雲端或付費服務、不要改使用者已經有的檔案、不要把金鑰寫進 repo 或對話。
+- Do not install boot-time schedules, push, create cloud or paid resources, edit the user's existing files, or put secrets in the repo or chat.

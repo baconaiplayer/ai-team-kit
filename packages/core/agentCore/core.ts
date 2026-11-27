@@ -19,6 +19,8 @@
  * 資料庫一律走注入的 Store（../store/types.ts），這裡沒有任何連線或表名。
  */
 import { featureFlagOn } from '../flags'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 import type { ResolvedProject } from '../project'
 import type { ActionRow, ApprovalRow, Json, Store, TaskRow } from '../store/types'
 import { fallbackDecision, ownerTypeDeclared, ownerTypeOf, type HandlerLookup } from '../owner/gate'
@@ -104,19 +106,22 @@ export interface AgentCoreOptions {
 }
 
 /** L1：建了待確認 */
-export function approvalRequestText(roleTitle: string, shortCode: string, summary: string, ttlHours = 24): string {
-  const ttl = ttlHours % 24 === 0 && ttlHours >= 48 ? `${ttlHours / 24} 天` : `${ttlHours} 小時`
-  return `【待確認 ${shortCode}】${roleTitle} 想做：${summary}\n回覆這則「同意」或「駁回 原因」（看詳情回「詳情」），或到「待確認」決定。${ttl}內有效。`
+export function approvalRequestText(roleTitle: string, shortCode: string, summary: string, ttlHours = 24, locale: Locale = 'zh-TW'): string {
+  const t = tr(M, locale)
+  const ttl = ttlHours % 24 === 0 && ttlHours >= 48 ? t('ttlDays', { n: ttlHours / 24 }) : t('ttlHours', { n: ttlHours })
+  return t('approvalAsk', { role: roleTitle, code: shortCode, summary, ttl })
 }
 
 /** L2：做完告知（能撤的才附撤回那句） */
-export function doneNoticeText(roleTitle: string, actionId: number, summary: string, revertible: boolean): string {
-  return `【已做 #${actionId}】${roleTitle}：${summary}${revertible ? `\n要撤回就回「撤回 ${actionId}」。` : ''}`
+export function doneNoticeText(roleTitle: string, actionId: number, summary: string, revertible: boolean, locale: Locale = 'zh-TW'): string {
+  return tr(M, locale)('doneNotice', { role: roleTitle, id: actionId, summary, revertible })
 }
 
 export function createAgentCore(opts: AgentCoreOptions) {
   const { project, store } = opts
+  const t = tr(M, project.locale)
   const registry = opts.registry ?? new Registry()
+  if (!opts.registry) registry.locale = project.locale
   const now = opts.now ?? (() => new Date())
   const nowIso = () => now().toISOString()
   const today = () => dayIn(project.timezone, now())
@@ -137,9 +142,9 @@ export function createAgentCore(opts: AgentCoreOptions) {
 
   /** 登記動作：一定要說清楚屬不屬於五種授權（ownerType，null＝不屬於），專案或核心分類有列的除外 */
   function registerAction<I = unknown, R = unknown>(name: string, h: ActionHandler<I, R>): void {
-    assertActionName(name, 'registerAction')
+    assertActionName(name, 'registerAction', project.locale)
     if (!ownerTypeDeclared(name, h, project)) {
-      throw new Error(`registerAction(${name})：要宣告 ownerType（屬於 ${project.ownerTypes.join('／')} 的哪一種，不屬於就寫 null），或標 costs: true`)
+      throw new Error(t('needOwnerType', { name, types: project.ownerTypes }))
     }
     registry.registerAction(name, h)
   }
@@ -292,9 +297,9 @@ export function createAgentCore(opts: AgentCoreOptions) {
     let revertDesc: unknown = null
     if (status === 'done' && p.handler.revert) {
       try {
-        revertDesc = { description: p.handler.describeRevert?.(p.input, result) ?? `可撤回：${labelOf(p.action)}` }
+        revertDesc = { description: p.handler.describeRevert?.(p.input, result) ?? t('revertable', { label: labelOf(p.action) }) }
       } catch {
-        revertDesc = { description: `可撤回：${labelOf(p.action)}` }
+        revertDesc = { description: t('revertable', { label: labelOf(p.action) }) }
       }
     }
     const actionId = await insertAction({
@@ -369,12 +374,12 @@ export function createAgentCore(opts: AgentCoreOptions) {
   /** L1 建待確認前：種類要是授權種類；沒寫合格白話三段的補一份通用版 */
   function ownerGate(role: AgentRole, action: string, input: unknown, summary: string): { ok: true; input: unknown; type: DecisionType } | { ok: false; detail: string } {
     const obj = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
-    const given = validateDecisionMeta(obj.decision as never, project.ownerTypes)
+    const given = validateDecisionMeta(obj.decision as never, project.ownerTypes, project.locale)
     // 動作本身的分類優先；員工寫的 decision.type 只有在動作本身不屬於時才算
     const type = ownerTypeOf(action, obj, project, handlerOf)
-    if (!type) return { ok: false, detail: `「${labelOf(action)}」不屬於要老闆授權的事（${project.ownerTypes.join('、')}），由團隊自己處理` }
+    if (!type) return { ok: false, detail: t('notOwnerType', { label: labelOf(action), types: project.ownerTypes }) }
     if (given.ok) return { ok: true, input: { ...obj, decision: { ...given.meta, type } }, type }
-    return { ok: true, input: { ...obj, decision: fallbackDecision(type, role.title, labelOf(action), summary) }, type }
+    return { ok: true, input: { ...obj, decision: fallbackDecision(type, role.title, labelOf(action), summary, project.locale) }, type }
   }
 
   // ─────────── act ───────────
@@ -389,7 +394,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
 
     // ① 總開關
     if (ctx.ownerOverride && !isDecider(project.deciders, ctx.ownerOverride.by)) {
-      return { status: 'blocked', reason: 'no_permission', detail: `ownerOverride：${ctx.ownerOverride.by} 不是這個專案的決定人` }
+      return { status: 'blocked', reason: 'no_permission', detail: t('overrideNotDecider', { by: ctx.ownerOverride.by }) }
     }
     if (!ctx.ownerOverride && !(await isAgentEnabled(role))) return { status: 'blocked', reason: 'flag_off', detail: role.flagKey }
 
@@ -418,12 +423,12 @@ export function createAgentCore(opts: AgentCoreOptions) {
     // ③ 每日上限
     const cap = Object.prototype.hasOwnProperty.call(role.dailyCaps, action) ? role.dailyCaps[action] : null
     const n = await store.dailyCountTry(agentId, action, cap, today())
-    if (n == null) return blocked('daily_cap', `今天已做 ${cap} 次`)
+    if (n == null) return blocked('daily_cap', t('capDone', { n: cap }))
 
     // ④ 預算
     const est = costOf(ctx.estimatedCost)
     if (handler.costs) {
-      if (est == null) return blocked('budget', '花錢的動作要給預估金額（estimatedCost，大於 0）')
+      if (est == null) return blocked('budget', t('needCost'))
       const { budget, spent } = await monthBudget(role)
       if (budget <= 0 || spent + est > budget) {
         await store.addBudgetWish(agentId, monthStart(), role.budgetMonth, {
@@ -434,12 +439,12 @@ export function createAgentCore(opts: AgentCoreOptions) {
           expected: ctx.wish?.expected ?? null,
           amount: ctx.estimatedCost ?? null,
         })
-        return blocked('budget', budget <= 0 ? '本月預算 0' : `本月預算 ${budget}、已花 ${spent}、這次要 ${est}`)
+        return blocked('budget', budget <= 0 ? t('budgetZero') : t('budgetOver', { budget, spent, est }))
       }
     }
 
     // ⑤ 等級
-    if (!level || level === 'L0') return blocked('no_permission', level ? 'L0' : 'tools 沒列這個動作', { level: 'L0' })
+    if (!level || level === 'L0') return blocked('no_permission', level ? 'L0' : t('toolNotListed'), { level: 'L0' })
 
     // ⑥ 五種授權一律 L1（核心寫死）
     const obj = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
@@ -456,7 +461,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
       await setTaskStatus(taskId, 'awaiting_approval')
       await notifySafe(
         ctx.notify,
-        ctx.approvalMessage ? ctx.approvalMessage(ap.short_code, expiresAt) : approvalRequestText(role.title, ap.short_code, summary, Math.round(ttlMs / 3600_000)),
+        ctx.approvalMessage ? ctx.approvalMessage(ap.short_code, expiresAt) : approvalRequestText(role.title, ap.short_code, summary, Math.round(ttlMs / 3600_000), project.locale),
         { agentId, kind: 'approval' },
       )
       return { status: 'awaiting_approval', approvalId: ap.id, shortCode: ap.short_code, taskId, expiresAt, ownerType: gated.type }
@@ -464,7 +469,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
 
     let reserved: number | undefined
     if (handler.costs) {
-      if (!(await store.reserveBudget(agentId, monthStart(), role.budgetMonth, est!))) return blocked('budget', `本月預算不夠預留 ${est}`)
+      if (!(await store.reserveBudget(agentId, monthStart(), role.budgetMonth, est!))) return blocked('budget', t('budgetReserve', { est: est! }))
       reserved = est!
     }
     const res = await execute({ role, handler, action, level, input, taskId, ref: ctx.ref, estimatedCost: est ?? undefined, reserved, summary })
@@ -487,8 +492,8 @@ export function createAgentCore(opts: AgentCoreOptions) {
         res.status === 'done'
           ? ctx.doneMessage
             ? ctx.doneMessage(res.actionId, res.result)
-            : doneNoticeText(role.title, res.actionId, summary, !!handler.revert)
-          : `【失敗 #${res.actionId}】${role.title}：${summary}\n${res.error}`
+            : doneNoticeText(role.title, res.actionId, summary, !!handler.revert, project.locale)
+          : t('failedNotice', { role: role.title, id: res.actionId, summary, error: res.error })
       await notifySafe(ctx.notify, text, { agentId, kind: res.status === 'done' ? 'done' : 'failed' })
     }
     return res
@@ -516,7 +521,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
    * editedInput 有給＝決定人改過參數（記 edited_input、modified_by_owner）。過期的不執行、標 expired。
    */
   async function approve(approvalId: string, o: { by: string; editedInput?: unknown; notify?: ActContext['notify'] }): Promise<DecisionResult> {
-    if (!isDecider(project.deciders, o.by)) return { status: 'forbidden', detail: `${o.by} 不是這個專案的決定人` }
+    if (!isDecider(project.deciders, o.by)) return { status: 'forbidden', detail: t('notDecider', { by: o.by }) }
     const ap = await store.getApproval(approvalId)
     if (!ap) return { status: 'not_found' }
     if (ap.status !== 'pending') return { status: 'not_pending', approvalId, current: ap.status }
@@ -532,16 +537,16 @@ export function createAgentCore(opts: AgentCoreOptions) {
     if (redLinesOf(role).has(ap.action)) return { status: 'blocked', reason: 'red_line', taskId: ap.task_id, detail: ap.action }
     // 職位說明書後來拿掉這個工具（或改成 L0）：同意也不由這位員工執行
     const lv = role.tools[ap.action]
-    if (!lv || lv === 'L0') return { status: 'blocked', reason: 'no_permission', taskId: ap.task_id, detail: lv ? 'L0' : 'tools 沒列這個動作' }
+    if (!lv || lv === 'L0') return { status: 'blocked', reason: 'no_permission', taskId: ap.task_id, detail: lv ? 'L0' : t('toolNotListed') }
 
     // 花錢的：同意那一刻照送出時的預估金額預留，預算不夠就不執行（待確認留著，補了預算可以再按）
     const est = costOf(ap.estimated_cost)
     let reserved: number | undefined
     if (handler.costs) {
-      if (est == null) return { status: 'blocked', reason: 'budget', taskId: ap.task_id, detail: '這件沒有預估金額，不能從預算預留；請員工帶預估金額重送' }
+      if (est == null) return { status: 'blocked', reason: 'budget', taskId: ap.task_id, detail: t('needCostApproval') }
       if (!(await store.reserveBudget(role.id, monthStart(), role.budgetMonth, est))) {
         const { budget, spent } = await monthBudget(role)
-        return { status: 'blocked', reason: 'budget', taskId: ap.task_id, detail: `本月預算 ${budget}、已花 ${spent}、這件要 ${est}` }
+        return { status: 'blocked', reason: 'budget', taskId: ap.task_id, detail: t('budgetOverApproval', { budget, spent, est }) }
       }
       reserved = est
     }
@@ -571,11 +576,11 @@ export function createAgentCore(opts: AgentCoreOptions) {
       await store.updateApproval(approvalId, { action_id: res.actionId })
       if (modified) await hook({ agentId: ap.agent_id, approvalId, summary: ap.summary, action: ap.action, kind: 'modified', changedKeys: changedKeys(ap.input, o.editedInput).filter((k) => k !== 'decision') })
       if (task?.status === 'awaiting_approval' && (await store.countPendingApprovals(ap.task_id, approvalId)) === 0) {
-        if (res.status === 'done') await setTaskStatus(ap.task_id, 'done', { action_id: res.actionId, summary: `決定人同意後執行：${ap.summary}`.slice(0, 300) })
+        if (res.status === 'done') await setTaskStatus(ap.task_id, 'done', { action_id: res.actionId, summary: t('taskApproved', { summary: ap.summary }).slice(0, 300) })
         else await setTaskStatus(ap.task_id, 'failed', { action_id: res.actionId, error: res.error })
       }
     } catch (e) {
-      const why = `同意後執行或寫紀錄出錯（動作可能已經做了一部分，請確認）：${errMessage(e)}`.slice(0, 500)
+      const why = t('approveCrash', { error: errMessage(e) }).slice(0, 500)
       // 補不起來（資料庫整個掛了）就交給 reconcileApprovals 巡查補
       const fixed = await settleApproved({ ...ap, status: 'approved', decided_at: nowIso() }, why).catch(() => null)
       if (res?.status === 'done') {
@@ -586,7 +591,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
     }
     await notifySafe(
       o.notify,
-      res.status === 'done' ? `【已同意 ${ap.short_code}】${role.title}：${ap.summary}（#${res.actionId}）` : `【同意了但執行失敗 ${ap.short_code}】${role.title}：${res.error}`,
+      res.status === 'done' ? t('approvedNotice', { code: ap.short_code, role: role.title, summary: ap.summary, id: res.actionId }) : t('approveFailedNotice', { code: ap.short_code, role: role.title, error: res.error }),
       { agentId: ap.agent_id, kind: res.status === 'done' ? 'approved' : 'approve_failed' },
     )
     return res
@@ -614,7 +619,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
     await store.updateApproval(ap.id, { action_id: actionId })
     const task = await store.getTask(ap.task_id)
     if (task?.status === 'awaiting_approval' && (await store.countPendingApprovals(ap.task_id, ap.id)) === 0) {
-      if (status === 'done') await setTaskStatus(ap.task_id, 'done', { action_id: actionId, summary: `決定人同意後執行：${ap.summary}`.slice(0, 300) })
+      if (status === 'done') await setTaskStatus(ap.task_id, 'done', { action_id: actionId, summary: t('taskApproved', { summary: ap.summary }).slice(0, 300) })
       else await setTaskStatus(ap.task_id, 'failed', { action_id: actionId, error: why, approval_unsettled: true })
     }
     return { actionId, status, found: !!prior }
@@ -629,7 +634,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
     const out: { approval: ApprovalRow; actionId: number; status: ActionRow['status']; found: boolean }[] = []
     for (const ap of await store.listApprovedWithoutAction(before, opts.limit ?? 50)) {
       try {
-        out.push({ approval: ap, ...(await settleApproved(ap, `決定人同意了，但 ${ap.decided_at ?? ''} 之後一直沒有執行紀錄（執行中斷），沒有做成`)) })
+        out.push({ approval: ap, ...(await settleApproved(ap, t('approveStale', { at: ap.decided_at ?? '' }))) })
       } catch {
         // 這一筆補不了，下一場再試
       }
@@ -638,7 +643,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
   }
 
   async function reject(approvalId: string, o: { by: string; reason?: string; notify?: ActContext['notify'] }): Promise<DecisionResult> {
-    if (!isDecider(project.deciders, o.by)) return { status: 'forbidden', detail: `${o.by} 不是這個專案的決定人` }
+    if (!isDecider(project.deciders, o.by)) return { status: 'forbidden', detail: t('notDecider', { by: o.by }) }
     const ap = await store.getApproval(approvalId)
     if (!ap) return { status: 'not_found' }
     if (ap.status !== 'pending') return { status: 'not_pending', approvalId, current: ap.status }
@@ -654,11 +659,11 @@ export function createAgentCore(opts: AgentCoreOptions) {
     if (task?.status === 'awaiting_approval' && (await store.countPendingApprovals(ap.task_id, approvalId)) === 0) {
       await setTaskStatus(ap.task_id, 'cancelled', {
         reason: 'rejected_by_owner', approval_id: approvalId, note: o.reason ?? null,
-        summary: `決定人駁回：${ap.summary}${o.reason ? `（${o.reason}）` : ''}`.slice(0, 300),
+        summary: t('taskRejected', { summary: ap.summary, reason: o.reason }).slice(0, 300),
       })
     }
     const role = registry.getRole(ap.agent_id)
-    await notifySafe(o.notify, `【已駁回 ${ap.short_code}】${role?.title ?? ap.agent_id}：${ap.summary}${o.reason ? `（${o.reason}）` : ''}`, { agentId: ap.agent_id, kind: 'rejected' })
+    await notifySafe(o.notify, t('rejectedNotice', { code: ap.short_code, role: role?.title ?? ap.agent_id, summary: ap.summary, reason: o.reason }), { agentId: ap.agent_id, kind: 'rejected' })
     return { status: 'rejected', approvalId, actionId, taskId: ap.task_id }
   }
 
@@ -667,15 +672,15 @@ export function createAgentCore(opts: AgentCoreOptions) {
    * 兩邊同時撤只有一邊會跑；revert 失敗就改回 done。
    */
   async function revert(actionId: number, by: string): Promise<RevertResult> {
-    if (!isDecider(project.deciders, by)) return { status: 'forbidden', detail: `${by} 不是這個專案的決定人` }
+    if (!isDecider(project.deciders, by)) return { status: 'forbidden', detail: t('notDecider', { by }) }
     const a = await store.getAction(actionId)
     if (!a) return { status: 'not_found' }
-    if (a.status !== 'done') return { status: 'not_revertible', actionId, detail: `狀態是 ${a.status}` }
+    if (a.status !== 'done') return { status: 'not_revertible', actionId, detail: t('statusIs', { status: a.status }) }
     const handler = registry.getAction(a.action)
-    if (!handler) return { status: 'not_revertible', actionId, detail: '沒有登記 handler' }
-    if (!handler.revert) return { status: 'not_revertible', actionId, detail: '這個動作沒有撤回方法' }
+    if (!handler) return { status: 'not_revertible', actionId, detail: t('noHandler') }
+    if (!handler.revert) return { status: 'not_revertible', actionId, detail: t('noRevert') }
     const claimed = await store.updateActionIfStatus(actionId, 'done', { status: 'reverted', reverted_at: nowIso(), reverted_by: by })
-    if (!claimed) return { status: 'not_revertible', actionId, detail: '已經有人撤回了' }
+    if (!claimed) return { status: 'not_revertible', actionId, detail: t('alreadyReverted') }
     const task = await store.getTask(a.task_id)
     const ref: ActionRef | undefined = task?.ref_type && task?.ref_id ? { type: task.ref_type, id: task.ref_id } : undefined
     const hctx: HandlerContext = { agentId: a.agent_id, taskId: a.task_id, action: a.action, level: a.level, approvalId: a.approval_id ?? undefined, ref }
@@ -737,13 +742,13 @@ export function createAgentCore(opts: AgentCoreOptions) {
     if (redLinesOf(role).has(p.action)) return { status: 'blocked' as const, reason: 'red_line' as BlockReason, detail: p.action }
     if (!ownerTypeDeclared(p.action, handler, project)) return { status: 'blocked' as const, reason: 'owner_type_undeclared' as BlockReason, detail: p.action }
     const lv = role.tools[p.action]
-    if (!lv || lv === 'L0') return { status: 'blocked' as const, reason: 'no_permission' as BlockReason, detail: lv ? 'L0' : 'tools 沒列這個動作' }
+    if (!lv || lv === 'L0') return { status: 'blocked' as const, reason: 'no_permission' as BlockReason, detail: lv ? 'L0' : t('toolNotListed') }
     // 花錢的後續動作一樣要預留預算（預算 0 照擋；決定人要放寬就先 grant_budget）
     let reserved: number | undefined
     const est = costOf(p.estimatedCost)
     if (handler.costs) {
-      if (est == null) return { status: 'blocked' as const, reason: 'budget' as BlockReason, detail: '花錢的後續動作要給預估金額' }
-      if (!(await store.reserveBudget(role.id, monthStart(), role.budgetMonth, est))) return { status: 'blocked' as const, reason: 'budget' as BlockReason, detail: `本月預算不夠預留 ${est}` }
+      if (est == null) return { status: 'blocked' as const, reason: 'budget' as BlockReason, detail: t('needCostFollow') }
+      if (!(await store.reserveBudget(role.id, monthStart(), role.budgetMonth, est))) return { status: 'blocked' as const, reason: 'budget' as BlockReason, detail: t('budgetReserve', { est }) }
       reserved = est
     }
     return execute({ role, handler, action: p.action, level: 'L1', input: p.input, taskId: p.taskId, approvalId: p.approvalId, ref: p.ref, estimatedCost: est ?? undefined, reserved })
@@ -772,7 +777,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
   async function mergeIntoWindow(prevId: number, agg: NonNullable<RecordWorkOptions['aggregate']>, extra: Record<string, unknown> | undefined): Promise<RecordWorkResult> {
     for (let attempt = 0; attempt < 6; attempt++) {
       const prev = await store.getAction(prevId)
-      if (!prev) throw new Error('讀彙總列失敗：not found')
+      if (!prev) throw new Error(t('aggregateMissing'))
       const prevResult = (prev.result ?? {}) as { counts?: Record<string, number>; runs?: number }
       const prevRuns = prevResult.runs == null ? null : Number(prevResult.runs)
       const total: Record<string, number> = { ...(prevResult.counts ?? {}) }
@@ -786,7 +791,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
       if (prev.action_log_id) await store.updateActionLogDetail(prev.action_log_id, toJson({ agent_action_id: prev.id, recorded: true, summary: text, result }))
       return { status: 'aggregated', actionId: prev.id }
     }
-    return { status: 'skipped', reason: 'error', detail: '彙總列一直被別場搶先改，這場沒加進去' }
+    return { status: 'skipped', reason: 'error', detail: t('aggregateRace') }
   }
 
   async function recordWorkInner(agentId: string, action: string, summary: string, o: RecordWorkOptions, retryOnRace: boolean): Promise<RecordWorkResult> {
@@ -808,7 +813,7 @@ export function createAgentCore(opts: AgentCoreOptions) {
     }
     const cap = Object.prototype.hasOwnProperty.call(role.dailyCaps, action) ? role.dailyCaps[action] : null
     const n = await store.dailyCountTry(agentId, action, cap, today())
-    if (n == null) return { status: 'skipped', reason: 'daily_cap', detail: `今天已記 ${cap} 次` }
+    if (n == null) return { status: 'skipped', reason: 'daily_cap', detail: t('capRecorded', { n: cap }) }
 
     const text = clean(agg ? agg.render(agg.counts) : summary) || clean(summary)
     const result = agg ? { ...(o.result ?? {}), counts: agg.counts, runs: 1 } : (o.result ?? null)

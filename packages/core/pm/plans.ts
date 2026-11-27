@@ -8,7 +8,9 @@
  *   - 計畫除了「有沒有」還要「對不對」：專案註冊內容規則（planChecks），沒過退回重寫。
  * 版更日、錨點、時區、PRD 路徑、「已經有的東西」清單都是專案設定，這裡沒有寫死任何專案的資料。
  */
+import { getLocale, tr, type Locale } from '../i18n'
 import { mondayIn, zonedToUtc } from '../time'
+import { M } from './messages'
 
 export const PM_PLAN_RULES = 1
 export const PM_HORIZON = 4
@@ -33,12 +35,15 @@ export interface CadenceOptions {
   /** 版更幾點上線（專案時區） */
   releaseHour?: number
   timezone: string
+  /** 錯誤訊息的語言（預設 getLocale()） */
+  locale?: Locale
 }
 
 export const versionOf = (date: string) => `v${date.replace(/-/g, '.')}`
 
 export function createCadence(o: CadenceOptions) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.anchor)) throw new Error(`版更錨點要是 YYYY-MM-DD：${o.anchor}`)
+  const t = tr(M, o.locale ?? getLocale())
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.anchor)) throw new Error(t('badAnchor', { s: o.anchor }))
   const days = o.days ?? 14
   const hour = o.releaseHour ?? 4
   const slotDate = (k: number) => new Date(Date.parse(`${o.anchor}T00:00:00Z`) + k * days * DAY).toISOString().slice(0, 10)
@@ -48,7 +53,7 @@ export function createCadence(o: CadenceOptions) {
   }
   function firstFuture(now: number): number {
     for (let k = 0; k < 5000; k++) if (releaseAt(slotDate(k)) > now) return k
-    throw new Error('算不出下一版')
+    throw new Error(t('noNextRelease'))
   }
   return {
     days,
@@ -182,18 +187,22 @@ export function needsPlanning(have: Pick<PmPlan, 'rules' | 'level'> | null, slot
 export type PlanCheck = (plan: PmPlan) => string[]
 
 /** 預設的內容規則：完整規劃至少一件、要有原創點子、每件寫了預期 */
-export const DEFAULT_PLAN_CHECKS: PlanCheck[] = [
-  (p) => (p.level === 'full' && !p.ideas.length ? ['完整規劃至少要有 1 個原創點子'] : []),
-  (p) => (p.level === 'full' ? p.items.filter((i) => !i.expected).map((i) => `「${i.title}」沒寫預期效果`) : []),
-]
+export function defaultPlanChecks(locale: Locale = 'zh-TW'): PlanCheck[] {
+  const t = tr(M, locale)
+  return [
+    (p) => (p.level === 'full' && !p.ideas.length ? [t('checkIdea')] : []),
+    (p) => (p.level === 'full' ? p.items.filter((i) => !i.expected).map((i) => t('checkExpected', { s: i.title })) : []),
+  ]
+}
+export const DEFAULT_PLAN_CHECKS: PlanCheck[] = defaultPlanChecks('zh-TW')
 
-export function checkPlan(plan: PmPlan, checks: PlanCheck[] = DEFAULT_PLAN_CHECKS): string[] {
+export function checkPlan(plan: PmPlan, checks: PlanCheck[] = DEFAULT_PLAN_CHECKS, locale: Locale = 'zh-TW'): string[] {
   const out: string[] = []
   for (const c of checks) {
     try {
       out.push(...c(plan))
     } catch (e) {
-      out.push(`內容規則出錯：${(e as Error).message}`)
+      out.push(tr(M, locale)('checkError', { s: (e as Error).message }))
     }
   }
   return out
@@ -248,8 +257,10 @@ export function duePeriods(
 
 const VERDICTS: Verdict[] = ['hit', 'partial', 'miss', 'unknown']
 export const VERDICT_LABEL: Record<Verdict, string> = { hit: '有效', partial: '部分有效', miss: '沒效', unknown: '看不出來' }
+export const VERDICT_LABEL_EN: Record<Verdict, string> = { hit: 'Worked', partial: 'Partly worked', miss: 'Did not work', unknown: 'Unclear' }
+export const verdictLabel = (v: Verdict, locale: Locale = 'zh-TW') => (locale === 'en' ? VERDICT_LABEL_EN : VERDICT_LABEL)[v]
 
-export function parseReview(raw: string, meta: { line: string; period: string; date: string }, planTitles: string[], dataSummary: string, nowIso = new Date().toISOString()): PeriodReview | null {
+export function parseReview(raw: string, meta: { line: string; period: string; date: string }, planTitles: string[], dataSummary: string, nowIso = new Date().toISOString(), locale: Locale = 'zh-TW'): PeriodReview | null {
   const j = extractJson(raw)
   if (!j) return null
   const summary = clip(j.summary, 600)
@@ -261,7 +272,7 @@ export function parseReview(raw: string, meta: { line: string; period: string; d
   }).filter((i) => i.title)
   const norm = (s: string) => s.replace(/[\s「」『』（）()【】，,。．.、：:！!？?]/g, '').toLowerCase()
   const items: ReviewItem[] = planTitles.length
-    ? planTitles.map((t) => got.find((g) => norm(g.title) === norm(t)) ?? got.find((g) => norm(g.title).includes(norm(t)) || norm(t).includes(norm(g.title))) ?? { title: t, expected: '', actual: '沒有資料', verdict: 'unknown' as Verdict, note: '' })
+    ? planTitles.map((t) => got.find((g) => norm(g.title) === norm(t)) ?? got.find((g) => norm(g.title).includes(norm(t)) || norm(t).includes(norm(g.title))) ?? { title: t, expected: '', actual: tr(M, locale)('noData'), verdict: 'unknown' as Verdict, note: '' })
         .map((i, k) => ({ ...i, title: planTitles[k] }))
     : got
   return {
@@ -279,9 +290,11 @@ export function hitRate(r: Pick<PeriodReview, 'items'>): { hit: number; partial:
 }
 
 export const REVIEW_PLAN_RULE = '規則：沒效的不要換個說法再做一次，要換做法或放棄；有效的加碼或延伸；看不出來的先補量得到的方法；「下一期要調整」照做。'
+export const REVIEW_PLAN_RULE_EN = tr(M, 'en')('reviewRule')
 
 /** 規劃時帶進去的「上一期回顧」 */
-export function reviewContext(reviews: PeriodReview[], n = 2): string {
+export function reviewContext(reviews: PeriodReview[], n = 2, locale: Locale = 'zh-TW'): string {
+  const t = tr(M, locale)
   const list = [...reviews].filter((r) => r?.period && r.summary).sort((a, b) => b.date.localeCompare(a.date)).slice(0, n)
   if (!list.length) return ''
   const lines = list.map((r) => {
@@ -289,14 +302,14 @@ export function reviewContext(reviews: PeriodReview[], n = 2): string {
     const bad = r.items.filter((i) => i.verdict === 'miss').map((i) => i.title)
     const good = r.items.filter((i) => i.verdict === 'hit').map((i) => i.title)
     return [
-      `${r.period}：${r.summary}`,
-      h.rate != null ? `命中 ${h.hit} 件、部分 ${h.partial} 件、沒效 ${h.miss} 件、看不出來 ${h.unknown} 件` : '',
-      good.length ? `有效：${good.join('、')}` : '',
-      bad.length ? `沒效：${bad.join('、')}` : '',
-      r.next_actions.length ? `下一期要調整：${r.next_actions.join('；')}` : '',
+      t('rvPeriod', { p: r.period, s: r.summary }),
+      h.rate != null ? t('rvHits', h) : '',
+      good.length ? t('rvGood', { s: good.join(t('listSep')) }) : '',
+      bad.length ? t('rvBad', { s: bad.join(t('listSep')) }) : '',
+      r.next_actions.length ? t('rvNext', { s: r.next_actions.join(t('semiSep')) }) : '',
     ].filter(Boolean).join('\n')
   })
-  return `上一期的追蹤回顧：\n${lines.join('\n---\n')}\n${REVIEW_PLAN_RULE}`
+  return t('rvHead', { s: lines.join('\n---\n'), rule: t('reviewRule') })
 }
 
 // ───────────────────────────── 資深產品經理的檢查 ─────────────────────────────
@@ -317,22 +330,23 @@ export interface PmLine {
 
 export interface PmTeamIssue { pm: string; kind: 'missing' | 'review' | 'clash' | 'content'; text: string }
 
-export function findPmTeamIssues(i: { lines: PmLine[]; releaseDates: string[]; releaseAt?: (date: string) => number; contentProblems?: Record<string, string[]> }): PmTeamIssue[] {
+export function findPmTeamIssues(i: { lines: PmLine[]; releaseDates: string[]; releaseAt?: (date: string) => number; contentProblems?: Record<string, string[]>; locale?: Locale }): PmTeamIssue[] {
+  const t = tr(M, i.locale ?? 'zh-TW')
   const out: PmTeamIssue[] = []
   for (const l of i.lines) {
     const have = new Map(l.plans.map((p) => [p.period, p]))
     const missing = l.expected.filter((e) => { const h = have.get(e.period); return !h || (e.level === 'full' && h.level === 'rough') })
-    if (missing.length) out.push({ pm: l.agentId, kind: 'missing', text: `${l.label}未來 ${l.expected.length} 期還有 ${missing.length} 期沒排滿：${missing.map((m) => `${m.period}（${m.level === 'full' ? '要完整' : '至少粗規劃'}）`).join('、')}，請補上` })
-    if (l.dueReviews.length) out.push({ pm: l.agentId, kind: 'review', text: `${l.label}已到期還沒期末回顧：${l.dueReviews.join('、')}，請跑回顧並把結論用在下一期` })
+    if (missing.length) out.push({ pm: l.agentId, kind: 'missing', text: t('issueMissing', { label: l.label, n: l.expected.length, missing: missing.length, list: missing.map((m) => t('issueMissingItem', { p: m.period, need: m.level === 'full' ? t('needFull') : t('needRough') })).join(t('listSep')) }) })
+    if (l.dueReviews.length) out.push({ pm: l.agentId, kind: 'review', text: t('issueReview', { label: l.label, s: l.dueReviews.join(t('listSep')) }) })
     const cp = i.contentProblems?.[l.agentId] ?? []
-    if (cp.length) out.push({ pm: l.agentId, kind: 'content', text: `${l.label}的規劃內容不對：${cp.slice(0, 4).join('；')}，請重寫` })
+    if (cp.length) out.push({ pm: l.agentId, kind: 'content', text: t('issueContent', { label: l.label, s: cp.slice(0, 4).join(t('semiSep')) }) })
     if (l.isOps) {
       for (const p of l.plans) {
         const a = Date.parse(`${p.date}T00:00:00Z`)
         const big = (p.items ?? []).filter((x) => (x.spend ?? 0) > 0 || x.touches_customers)
         if (!big.length) continue
         const hit = i.releaseDates.filter((d) => { const t = i.releaseAt ? i.releaseAt(d) : Date.parse(`${d}T00:00:00Z`); return t >= a && t < a + 7 * DAY })
-        if (hit.length) out.push({ pm: l.agentId, kind: 'clash', text: `${l.label} ${p.period} 這週的大活動（${big.map((x) => x.title).slice(0, 3).join('、')}）跟版更日 ${hit.join('、')} 同一週，請確認不撞同一天` })
+        if (hit.length) out.push({ pm: l.agentId, kind: 'clash', text: t('issueClash', { label: l.label, p: p.period, big: big.map((x) => x.title).slice(0, 3).join(t('listSep')), dates: hit.join(t('listSep')) }) })
       }
     }
   }

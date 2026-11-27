@@ -15,6 +15,8 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { detectPlatform } from '../core/cli/schedule'
+import { tr, type Locale } from '../core/i18n'
+import { HUB_DEV, HUB_SETUP } from './messages'
 
 const KIT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -28,13 +30,17 @@ export interface HubSetupOptions {
   node?: string
   apply?: boolean
   labelPrefix?: string
+  /** 說明用什麼語言（預設 zh-TW） */
+  locale?: Locale
 }
 
 export function hubSetup(o: HubSetupOptions = {}): { files: string[]; install: string[]; notes: string[] } {
+  const t = tr(HUB_SETUP, o.locale ?? 'zh-TW')
+  const d = tr(HUB_DEV, o.locale ?? 'zh-TW')
   const host = o.hostname ?? 'hub.example.com'
-  if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error(`hostname 不合法：${host}`)
+  if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error(d('hostnameBad', { h: host }))
   const tid = o.tunnelId ?? '<TUNNEL_ID>'
-  if (/[\s\r\n]/.test(tid)) throw new Error('tunnel-id 不合法')
+  if (/[\s\r\n]/.test(tid)) throw new Error(d('tunnelBad'))
   const platform = o.platform ?? detectPlatform()
   const state = resolve(o.stateDir ?? join(homedir(), '.ai-team-kit'))
   const out = join(state, 'office-hub')
@@ -58,9 +64,9 @@ export function hubSetup(o: HubSetupOptions = {}): { files: string[]; install: s
     const r = () => randomBytes(36).toString('base64url').slice(0, 48)
     const tpl = readFileSync(join(KIT, 'packages', 'hub', 'deploy', 'hub.env.example'), 'utf8')
     write(envFile, tpl.replace(/^HUB_SECRET=.*$/m, `HUB_SECRET=${r()}`).replace(/^HUB_SERVICE_KEY=.*$/m, `HUB_SERVICE_KEY=${r()}`).replace(/^HUB_CLIENT_KEY=.*$/m, `HUB_CLIENT_KEY=${r()}`).replace(/^HUB_PUBLIC_URL=.*$/m, `HUB_PUBLIC_URL=https://${host}`), 0o600)
-    notes.push(`建好 ${envFile}：記得填 HUB_DATABASE_URL；HUB_CLIENT_KEY 要給辦公室伺服器那邊設同一把`)
+    notes.push(t('envCreated', { f: envFile }))
   } else {
-    notes.push(`${envFile} 已經有，不動`)
+    notes.push(t('envExists', { f: envFile }))
   }
   const port = (() => {
     try { return readFileSync(envFile, 'utf8').match(/^HUB_PORT=(\d+)/m)?.[1] ?? '8787' } catch { return '8787' }
@@ -89,7 +95,7 @@ export function hubSetup(o: HubSetupOptions = {}): { files: string[]; install: s
   } else if (platform === 'linux') {
     const p = join(out, 'linux', 'aiteam-office-hub.service')
     write(p, `[Unit]
-Description=AI 團隊 office-hub（辦公室樓層管理）
+Description=${t('unit')}
 After=network.target
 
 [Service]
@@ -103,7 +109,7 @@ RestartSec=10
 WantedBy=default.target
 `)
     install.push(`mkdir -p ~/.config/systemd/user && cp ${p} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now aiteam-office-hub.service`)
-    notes.push('沒登入也要跑（伺服器、雲端主機）：loginctl enable-linger $USER')
+    notes.push(t('linger'))
   } else {
     const p = join(out, 'windows', 'aiteam-office-hub.cmd')
     write(p, ['@echo off', `set "HUB_ENV_FILE=${envFile.replace(/"/g, '')}"`, `if not exist "${logs}" mkdir "${logs}"`, `:loop`, `"${node}" "${bin}" serve >> "${logs}\\office-hub.log" 2>&1`, 'timeout /t 10 /nobreak >nul', 'goto loop', ''].join('\r\n'))
@@ -114,7 +120,7 @@ WantedBy=default.target
     .replace(/\{\{HUB_HOSTNAME\}\}/g, host).replace(/\{\{TUNNEL_ID\}\}/g, tid).replace(/\{\{TUNNEL_NAME\}\}/g, 'office-hub')
     .replace(/\{\{HUB_PORT\}\}/g, port).replace(/\{\{CREDENTIALS_FILE\}\}/g, join(homedir(), '.cloudflared', `${tid}.json`))
   write(join(out, 'cloudflared.yml'), cf)
-  install.unshift(`node ${bin} migrate   # 先在 ${envFile} 填好 HUB_DATABASE_URL`)
-  install.push(`cloudflared --config ${join(out, 'cloudflared.yml')} tunnel run   # 對外網址（hub 本身只聽 127.0.0.1）`)
+  install.unshift(`node ${bin} migrate   # ${t('migrateFirst', { f: envFile })}`)
+  install.push(`cloudflared --config ${join(out, 'cloudflared.yml')} tunnel run   # ${t('tunnel')}`)
   return { files, install, notes }
 }

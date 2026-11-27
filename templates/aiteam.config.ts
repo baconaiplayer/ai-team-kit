@@ -18,6 +18,8 @@ export default defineProject({
   timezone: 'Asia/Taipei',
   currency: 'TWD',
   schema: '{{SCHEMA}}',
+  /** 語言：給老闆的訊息、給 AI 的指示（zh-TW｜en） */
+  locale: '{{LOCALE}}',
   toolLabels: {},
   /**
    * 任務分難度（選模型用，模型表在 ai/models.ts）：任務類型 → light／standard／heavy，或加關鍵字。

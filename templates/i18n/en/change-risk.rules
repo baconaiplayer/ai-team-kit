@@ -1,0 +1,5 @@
+# This project's own change-risk rules (scripts/change-risk.sh reads this first, then the core rules).
+# One per line: level<TAB>path glob (lowercase)<TAB>reason. level is low or high. The first match wins.
+# Examples:
+# low	src/game/data/*	game balance numbers (can push after tests pass)
+# high	src/components/checkout*	checkout screen

@@ -23,11 +23,13 @@ import type { AiRunner } from '../inbox/types'
 import { decide, listPending, type DecideAction } from '../owner'
 import { isDecider, voteOutcome, type Vote, type VoteAction, type VoteOutcome } from '../owner/deciders'
 import type { MeetingMessageRow, MeetingRow } from '../store/types'
+import { tr } from '../i18n'
 import {
-  ASK_DECISION, CONCLUDE_IDLE_MS, CONFIRM_TTL_MS, IDLE_CLOSE_MS, buildAgenda, isConfirmYes, conclusionText, currentIndex, intentFromJson, introText, isDone, isRepeatConclusion,
+  CONCLUDE_IDLE_MS, CONFIRM_TTL_MS, IDLE_CLOSE_MS, buildAgenda, isConfirmYes, conclusionText, currentIndex, intentFromJson, introText, isDone, isRepeatConclusion,
   mergeAgenda, parseConclusion, parseDecisionIntent, summaryText, type AgendaItem, type Conclusion, type DecisionIntent,
 } from './agenda'
 import { RoomsBusyError, presentHere } from './kinds'
+import { M } from './messages'
 
 /** 議程樂觀鎖被搶走時最多重來幾次 */
 const MAX_CAS_RETRY = 5
@@ -50,6 +52,9 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
   const now = o.now ?? (() => new Date())
   const iso = () => now().toISOString()
   const deciders = core.project.deciders
+  const locale = core.project.locale
+  const t = tr(M, locale)
+  const ASK = t('askDecision')
   const isHuman = (speaker: string) => speaker !== host && !core.getRole(speaker) && speaker !== 'system'
 
   async function ai(purpose: string, system: string, user: string): Promise<string | null> {
@@ -71,7 +76,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
 
   async function load(id: string): Promise<MeetingRow> {
     const m = await store.getMeeting(id)
-    if (!m) throw new Error('找不到這場會議')
+    if (!m) throw new Error(t('notFound'))
     return m
   }
 
@@ -94,7 +99,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
         return Object.assign(m, next.extra ?? {}, { agenda: next.agenda, agenda_version: version + 1 })
       }
     }
-    throw new Error('議程同時被改太多次，請再說一次')
+    throw new Error(t('casFail'))
   }
 
   /** 換下一件：介紹它；全部有結論就發總結散會 */
@@ -102,7 +107,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
     const pending = await listPending(core)
     let idx = -1
     const m = await mutate(id, (cur, agenda) => {
-      const merged = mergeAgenda(agenda, pending.map((d) => ({ ...d, agent: d.agent })))
+      const merged = mergeAgenda(agenda, pending.map((d) => ({ ...d, agent: d.agent })), locale)
       idx = currentIndex(merged.agenda, cur.pos)
       if (idx >= 0) merged.agenda[idx] = { ...merged.agenda[idx], status: 'discussing' }
       return { agenda: merged.agenda, extra: idx >= 0 ? { pos: idx } : {} }
@@ -113,31 +118,31 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
       return
     }
     const agenda = m.agenda as AgendaItem[]
-    await post(m, 'intro', introText(agenda[idx], idx, agenda.length), { idx })
+    await post(m, 'intro', introText(agenda[idx], idx, agenda.length, locale), { idx })
   }
 
   async function close(m: MeetingRow, reason: 'done' | 'end' | 'idle'): Promise<void> {
-    const ok = await store.updateMeeting(m.id, { status: 'closed', closed_reason: reason, closed_at: iso(), outcome: summaryText(m.agenda as AgendaItem[]).slice(0, 2000) }, { ifStatus: 'open' })
+    const ok = await store.updateMeeting(m.id, { status: 'closed', closed_reason: reason, closed_at: iso(), outcome: summaryText(m.agenda as AgendaItem[], locale).slice(0, 2000) }, { ifStatus: 'open' })
     if (!ok) return
     m.status = 'closed'
     const left = (m.agenda as AgendaItem[]).filter((a) => !isDone(a.status)).length
-    const head = reason === 'idle' ? `會議室超過 30 分鐘沒有人在，自動散會。${left ? `還沒決定的 ${left} 件留在待確認。` : ''}` : reason === 'end' ? `散會。${left ? `還沒決定的 ${left} 件留在待確認。` : ''}` : ''
-    await post(m, 'summary', `${head}${head ? '\n' : ''}${summaryText(m.agenda as AgendaItem[])}`, { reason })
+    const head = reason === 'idle' ? t('closeIdle', { n: left }) : reason === 'end' ? t('closeEnd', { n: left }) : ''
+    await post(m, 'summary', `${head}${head ? '\n' : ''}${summaryText(m.agenda as AgendaItem[], locale)}`, { reason })
   }
 
   async function open(by: string): Promise<{ meeting: MeetingRow; created: boolean }> {
     const pending = await listPending(core)
-    const r0 = await store.openMeeting({ opened_by: by, host, kind: 'decisions', topic: '待確認', attendees: [host], agenda: buildAgenda(pending.map((d) => ({ ...d, agent: d.agent }))) })
-    if (!r0.meeting) throw new RoomsBusyError()
+    const r0 = await store.openMeeting({ opened_by: by, host, kind: 'decisions', topic: t('decisionsTopic'), attendees: [host], agenda: buildAgenda(pending.map((d) => ({ ...d, agent: d.agent }))) })
+    if (!r0.meeting) throw new RoomsBusyError(locale)
     const r = { meeting: r0.meeting, created: r0.created }
     if (r.created) {
       await store.updateMeeting(r.meeting.id, { participants: { [by]: iso() }, last_human_at: iso() })
       r.meeting.participants = { [by]: iso() }
       if (!pending.length) {
-        await post(r.meeting, 'system', '現在沒有待確認的事。')
+        await post(r.meeting, 'system', t('nothingPending'))
         await close(r.meeting, 'done')
       } else {
-        await post(r.meeting, 'system', `開會：這場要討論 ${pending.length} 件待確認，一件一件來。決定用講的就好（例：「這件同意」「駁回」「再討論」「跳過」「散會」）。`)
+        await post(r.meeting, 'system', t('openDecisions', { n: pending.length }))
         await advance(r.meeting.id)
       }
     }
@@ -161,18 +166,19 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
     const agenda = m.agenda as AgendaItem[]
     const idx = currentIndex(agenda, m.pos)
     const item = agenda[idx]
-    const talk = (await store.listMeetingMessages(m.id)).filter((x) => x.kind === 'say').slice(-12).map((x) => `${x.speaker}：${x.text}`).join('\n')
-    const raw = await ai('team:meeting:conclude', `你是會議主持人。照這件待確認與大家的討論，給一個結論：建議同意或不同意、一句理由、同意前要注意的風險。真人之間有討論就先一句總結。只回 JSON：{"recommend":"approve|reject|null","reason":"","risk":""}`, `${introText(item, idx, agenda.length)}\n\n討論：\n${talk || '（還沒有人說話）'}`)
-    const c: Conclusion = raw ? parseConclusion(raw) : { recommend: null, reason: '請你直接決定。', risk: '' }
+    const sep = locale === 'en' ? ': ' : '：'
+    const talk = (await store.listMeetingMessages(m.id)).filter((x) => x.kind === 'say').slice(-12).map((x) => `${x.speaker}${sep}${x.text}`).join('\n')
+    const raw = await ai('team:meeting:conclude', t('concludeSystem'), `${introText(item, idx, agenda.length, locale)}\n\n${t('talkHead', { s: talk || t('noTalk') })}`)
+    const c: Conclusion = raw ? parseConclusion(raw, locale) : { recommend: null, reason: t('decideDirect'), risk: '' }
     const prev = await lastConclusion(m, idx)
     if (prev && isRepeatConclusion(prev.meta as Partial<Conclusion>, c)) {
-      return post(m, 'say', `我的看法跟剛才一樣。還有要補充的嗎？有新的考量我再重新整理；${ASK_DECISION}`, { idx, repeat: true })
+      return post(m, 'say', t('repeatConclusion', { s: ASK }), { idx, repeat: true })
     }
-    return post(m, 'conclusion', conclusionText(c), { idx, ...c })
+    return post(m, 'conclusion', conclusionText(c, locale), { idx, ...c })
   }
 
   async function classify(text: string): Promise<DecisionIntent> {
-    const raw = await ai('team:meeting:intent', '判斷決定人這句話是不是在對目前這件待確認做決定。只回 JSON：{"decide":"approve|reject|revise|skip|end|continue|conclude|none","reason":"一句理由"}。「不要駁回」＝同意、「別同意」＝駁回；只是在討論就回 none。', text)
+    const raw = await ai('team:meeting:intent', t('intentSystem'), text)
     return raw ? intentFromJson(raw, text) : { kind: 'unsure' }
   }
 
@@ -196,7 +202,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
       if (!it || isDone(it.status) || executingNow(it)) return null
       const votes: Record<string, Vote> = { ...(it.record?.votes ?? {}), ...(ballot ? { [ballot.by]: { action: ballot.action, at: iso(), note: ballot.note } } : {}) }
       if (!Object.keys(votes).length) return null
-      const out = voteOutcome(votes, present, deciders)
+      const out = voteOutcome(votes, present, deciders, locale)
       Object.assign(st, { out, votes, title: it.title, idx })
       const record = { ...(it.record ?? {}), votes, present, confirm: null }
       if (out.kind === 'wait') {
@@ -212,20 +218,20 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
     const out = st.out as VoteOutcome | null
     if (!m || !out) return out?.kind === 'wait' ? 'waiting' : 'none'
     if (out.kind === 'wait') {
-      await post(m, 'say', `收到。${out.waitingFor.join('、')} 也在會議室，等他也說一聲才執行（他離開了就照你的決定）。`, { idx: st.idx })
+      await post(m, 'say', t('waitOther', { s: out.waitingFor.join(locale === 'en' ? ', ' : '、') }), { idx: st.idx })
       return 'waiting'
     }
     if (out.kind === 'split') {
-      await post(m, 'say', `兩位的決定不一樣，回到討論。哪裡還有疑慮可以直接說。${ASK_DECISION}`, { idx: st.idx })
+      await post(m, 'say', t('split', { s: ASK }), { idx: st.idx })
       return 'split'
     }
     const action: DecideAction = out.action
     const by = ballot?.by ?? Object.keys(st.votes).find((v) => isDecider(deciders, v)) ?? ''
     let res: { ok: boolean; message: string }
     try {
-      res = await decide(core, decisionId, action, action === 'revise' ? (out.note || ballot?.note || '照會議討論修改') : out.note, by)
+      res = await decide(core, decisionId, action, action === 'revise' ? (out.note || ballot?.note || t('reviseDefault')) : out.note, by)
     } catch (e) {
-      res = { ok: false, message: `執行時出錯：${e instanceof Error ? e.message : String(e)}`.slice(0, 300) }
+      res = { ok: false, message: t('execError', { s: e instanceof Error ? e.message : String(e) }).slice(0, 300) }
     }
     const fin = await mutate(id, (_cur, agenda) => {
       const idx = agenda.findIndex((a) => a.decision_id === decisionId)
@@ -234,7 +240,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
       agenda[idx] = { ...it, status: res.ok ? (action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revise') : 'continue', result: res.message, record: { ...(it.record ?? {}), executing: null, decided_by: Object.keys(st.votes), ...(res.ok ? {} : { votes: {} }) } }
       return { agenda }
     })
-    await post(fin ?? m, 'decision', `${action === 'approve' ? '同意' : action === 'reject' ? '駁回' : '改完再議'}：${st.title}。${res.message}`, { idx: st.idx, action, ok: res.ok, by })
+    await post(fin ?? m, 'decision', t('decisionPost', { act: action === 'approve' ? t('actApprove') : action === 'reject' ? t('actReject') : t('actRevise'), title: st.title, msg: res.message }), { idx: st.idx, action, ok: res.ok, by })
     if (res.ok) await advance(id)
     return res.ok ? 'executed' : 'failed'
   }
@@ -242,11 +248,11 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
   /** 真人說話：一定有人回 */
   async function say(id: string, by: string, text: string): Promise<MeetingMessageRow[]> {
     const m = await load(id)
-    if (m.status !== 'open') throw new Error('會議已經結束')
-    const t = String(text ?? '').trim()
-    if (!t) throw new Error('沒有內容')
+    if (m.status !== 'open') throw new Error(t('ended'))
+    const txt = String(text ?? '').trim()
+    if (!txt) throw new Error(t('empty'))
     const before = (await store.listMeetingMessages(m.id)).at(-1)?.id ?? 0
-    const said = await post(m, 'say', t.slice(0, 2000), undefined, by)
+    const said = await post(m, 'say', txt.slice(0, 2000), undefined, by)
     await store.updateMeeting(m.id, { participants: { ...(m.participants ?? {}), [by]: iso() }, last_human_at: iso() })
     m.participants = { ...(m.participants ?? {}), [by]: iso() }
     const agenda = m.agenda as AgendaItem[]
@@ -256,17 +262,17 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
     const did = item.decision_id
 
     const decider = isDecider(deciders, by)
-    let intent: DecisionIntent = decider ? parseDecisionIntent(t) : { kind: 'none' }
+    let intent: DecisionIntent = decider ? parseDecisionIntent(txt) : { kind: 'none' }
     let byAi = false
     const ask = item.record?.confirm
-    if (decider && ask && ask.by === by && now().getTime() - Date.parse(ask.at) <= CONFIRM_TTL_MS && isConfirmYes(t)) {
+    if (decider && ask && ask.by === by && now().getTime() - Date.parse(ask.at) <= CONFIRM_TTL_MS && isConfirmYes(txt)) {
       intent = { kind: ask.action, reason: ask.note }
     } else if (intent.kind === 'unsure') {
-      intent = await classify(t)
+      intent = await classify(txt)
       byAi = true
     }
     if (intent.kind === 'unsure') {
-      await post(m, 'say', `我不太確定你的意思。${ASK_DECISION}`, { idx, reply_to: by })
+      await post(m, 'say', t('unsure', { s: ASK }), { idx, reply_to: by })
       return store.listMeetingMessages(m.id, before)
     }
     // AI 判讀出來的「同意」不直接執行：先把理解講出來，請他明講確認
@@ -279,7 +285,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
         ag[i] = { ...ag[i], record: { ...(ag[i].record ?? {}), confirm: { by, action: 'approve', note, at: iso() } } }
         return { agenda: ag }
       })
-      await post(m, 'say', `我理解你的意思是「同意」這件（${item.title}）。確定的話請回「確定」，或直接說「這件同意」；不是的話請講清楚。`, { idx, reply_to: by, confirm: 'approve' })
+      await post(m, 'say', t('confirmAsk', { s: item.title }),{ idx, reply_to: by, confirm: 'approve' })
       return store.listMeetingMessages(m.id, before)
     }
     // 指令（決定、再討論、跳過…）不算「新的討論內容」：繼續討論之後要有真人新的發言才再出結論
@@ -298,7 +304,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
           ag[i] = { ...ag[i], status: 'continue', record: { ...(ag[i].record ?? {}), votes: {}, confirm: null } }
           return { agenda: ag }
         })
-        await post(m, 'say', '好，繼續討論。還有什麼要補充或想問的？', { idx })
+        await post(m, 'say', t('continueOk'), { idx })
         break
       case 'conclude':
         await conclude(await load(id))
@@ -307,11 +313,11 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
         const done = await mutate(id, (_cur, ag) => {
           const i = ag.findIndex((a) => a.decision_id === did)
           if (i < 0 || isDone(ag[i].status)) return null
-          ag[i] = { ...ag[i], status: 'skipped', result: '跳過，留在待確認' }
+          ag[i] = { ...ag[i], status: 'skipped', result: t('skippedResult') }
           return { agenda: ag }
         })
         if (done) {
-          await post(m, 'decision', `跳過：${item.title}（留在待確認）。`, { idx, action: 'skip' })
+          await post(m, 'decision', t('skippedPost', { s: item.title }),{ idx, action: 'skip' })
           await advance(id)
         }
         break
@@ -328,9 +334,9 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
             return { agenda: ag }
           })
         }
-        const talk = (await store.listMeetingMessages(m.id)).slice(-10).map((x) => `${x.speaker}：${x.text}`).join('\n')
-        const raw = await ai('team:meeting:reply', `你是會議主持人。回答真人剛剛的問題或回應他的意見（120 字內、不客套、講數字要有出處、查不到說查不到）。不要替決定人做決定。`, `${introText(item, idx, agenda.length)}\n\n最近的對話：\n${talk}`)
-        await post(m, 'say', (raw ?? `收到，記下來了。關於「${item.title}」還有其他問題嗎？`).slice(0, 600), { idx, reply_to: by })
+        const talk = (await store.listMeetingMessages(m.id)).slice(-10).map((x) => `${x.speaker}${locale === 'en' ? ': ' : '：'}${x.text}`).join('\n')
+        const raw = await ai('team:meeting:reply', t('replySystem'), `${introText(item, idx, agenda.length, locale)}\n\n${t('recentTalk', { s: talk })}`)
+        await post(m, 'say', (raw ?? t('replyFallback', { s: item.title })).slice(0, 600), { idx, reply_to: by })
       }
     }
     return store.listMeetingMessages(m.id, before)
@@ -371,7 +377,7 @@ export function createOwnerMeeting(o: OwnerMeetingOptions) {
   async function decideOutside(approvalId: string, action: DecideAction, note: string, by: string) {
     const m = await store.getOpenMeeting()
     if (m && (m.agenda as AgendaItem[]).some((a) => a.decision_id === approvalId && !isDone(a.status))) {
-      return { ok: false, executed: false, message: '這件在會議中，請在會議裡用講的決定' }
+      return { ok: false, executed: false, message: t('inMeeting') }
     }
     return decide(core, approvalId, action, note, by)
   }

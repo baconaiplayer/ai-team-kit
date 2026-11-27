@@ -8,6 +8,9 @@
  *   4. 連記住的都沒有（或太舊）→ 只給主專案那一層（home），標 stale；主專案那層一定進得去
  *   不管哪一種，主專案那層都保證在清單裡（hub 給的清單沒有也補上）。斷線期間的通行證不更新（各專案端照自己的規則擋）。
  */
+import { tr, type Locale } from '../core/i18n'
+import { HUB_DEV, HUB_ERRORS } from './messages'
+
 export interface HubFloor {
   key: string; name: string; floor_no: number; style: string; project_key: string | null; can_enter: boolean
   endpoint: string | null; deciders: { username: string; nickname: string | null }[]; is_decider: boolean; floor_token: string | null
@@ -41,21 +44,24 @@ export interface HubClientOptions {
   clientKey?: string
   fetch?: typeof fetch
   timeoutMs?: number
+  /** 回給人看的錯誤用什麼語言（預設 zh-TW）；hub 回的錯誤照 Accept-Language 換 */
+  locale?: Locale
 }
 
 export function createHubClient(o: HubClientOptions) {
   const f = o.fetch ?? fetch
   const base = o.baseUrl.replace(/\/$/, '')
-  const headers = (extra: Record<string, string> = {}) => ({ 'Content-Type': 'application/json', ...(o.clientKey ? { 'X-Hub-Client': o.clientKey } : {}), ...extra })
+  const lc: Locale = o.locale ?? 'zh-TW'
+  const headers = (extra: Record<string, string> = {}) => ({ 'Content-Type': 'application/json', 'Accept-Language': lc, ...(o.clientKey ? { 'X-Hub-Client': o.clientKey } : {}), ...extra })
   const signal = () => AbortSignal.timeout(o.timeoutMs ?? 8_000)
   return {
     async login(username: string, password: string, userIp?: string): Promise<{ ok: true; token: string; expiresAt: string; viewer: { username: string; nickname: string | null; isSuper: boolean } } | { ok: false; status: number | null; error: string }> {
       try {
         const res = await f(`${base}/api/login`, { method: 'POST', headers: headers(userIp ? { 'X-Hub-Client-Ip': userIp } : {}), body: JSON.stringify({ username, password, mode: 'token' }), signal: signal() })
         const j = (await res.json().catch(() => ({}))) as Record<string, unknown>
-        if (!res.ok) return { ok: false, status: res.status, error: String(j.error ?? `hub 回 ${res.status}`) }
+        if (!res.ok) return { ok: false, status: res.status, error: String(j.error ?? tr(HUB_DEV, lc)('hubStatus', { s: res.status })) }
         return { ok: true, token: String(j.token), expiresAt: String(j.expires_at), viewer: j.viewer as never }
-      } catch { return { ok: false, status: null, error: '連不上樓層管理' } }
+      } catch { return { ok: false, status: null, error: tr(HUB_ERRORS, lc)('cantReachHub') } }
     },
     async floors(token: string): Promise<HubFetchOutcome> {
       try {

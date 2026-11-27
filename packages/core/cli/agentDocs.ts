@@ -8,6 +8,7 @@
  * - {{KEY}}／{{NAME}} 留給 init 換
  */
 import type { AgentRole } from '../agentCore/types'
+import type { Locale } from '../i18n'
 
 export type AgentToolKind = 'readonly' | 'writer' | 'engineer'
 
@@ -33,13 +34,23 @@ const COMMON = (id: string) => [
   '不碰 .env 與任何金鑰檔；不 push；不刪資料。',
 ]
 
-/** 職責裡跟共同規矩重複的那幾條（COMMON_DUTIES）不放進描述 */
-const isCommonDuty = (d: string) => /五種授權|任何產業|對照現況|不熟這個行業/.test(d)
+const COMMON_EN = (id: string) => [
+  'Only money and the five owner-authority kinds go to the owner (spending money, deleting data, changing passwords/permissions/accounts, touching customers\' money or rights, publishing externally); do everything else yourself.',
+  id === 'cto' ? 'If a tool is missing, build it yourself (requests that agents send with request_tool are yours too).' : 'If you can\'t do something, request_tool the CTO for a tool instead of handing it off as "needs manual work".',
+  'Take on any industry: never refuse because you are "not familiar with this industry", "have not done this before" or "it is not my job"; research peers, find references and propose options.',
+  'Check external output against reality: only describe what is live and real, never use words the decision records (decisions/) forbid.',
+  'Before starting, read the PRD (docs/spec/{{KEY}}-prd.html) and the related decision records; when done, write what you learned in docs/lessons/ (format in the README there).',
+  'Never touch .env or any key file; never push; never delete data.',
+]
 
-export function agentMarkdown(r: AgentRole): string {
+/** 職責裡跟共同規矩重複的那幾條（COMMON_DUTIES）不放進描述 */
+const isCommonDuty = (d: string) => /五種授權|任何產業|對照現況|不熟這個行業|owner-authority kinds|Take on any industry|check it against reality/.test(d)
+
+export function agentMarkdown(r: AgentRole, locale: Locale = 'zh-TW'): string {
+  if (locale === 'en') return agentMarkdownEn(r)
   const duties = r.duties.filter((d) => !isCommonDuty(d))
-  const what = duties.slice(0, 3).map((d) => d.replace(/[。；]+$/, '')).join('；')
   const kind = toolKindOf(r.id)
+  const what = duties.slice(0, 3).map((d) => d.replace(/[。；]+$/, '')).join('；')
   return `---
 name: {{KEY}}-${r.id.replace(/_/g, '-')}
 description: {{NAME}} 的${r.title}（${r.department}）。負責：${what || r.title}。這類工作交給他${kind === 'readonly' ? '（只讀不改，查完報告）' : ''}。
@@ -58,6 +69,31 @@ KPI：${r.kpis.join('、') || '（沒有）'}
 <!-- ai-team-kit:end -->
 
 （下面寫這個專案自己的補充）
+`
+}
+
+function agentMarkdownEn(r: AgentRole): string {
+  const duties = r.duties.filter((d) => !isCommonDuty(d))
+  const what = duties.slice(0, 3).map((d) => d.replace(/[.;]+$/, '').replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())).join('; ')
+  const kind = toolKindOf(r.id)
+  return `---
+name: {{KEY}}-${r.id.replace(/_/g, '-')}
+description: {{NAME}}'s ${r.title} (${r.department}). Handles: ${what || r.title}. Hand this kind of work to them${kind === 'readonly' ? ' (read-only: checks and reports, never edits)' : ''}.
+tools: ${TOOLS[kind]}
+---
+<!-- ai-team-kit:begin -->
+You are the ${r.title} (${r.department}) of the {{NAME}} AI team.
+
+Shared rules:
+${COMMON_EN(r.id).map((l) => `- ${l}`).join('\n')}
+${kind === 'readonly' ? '- You only check and report: never edit any file; write up problems clearly and hand them to whoever owns them.\n' : ''}
+Your duties:
+${duties.map((d) => `- ${d}`).join('\n')}
+
+KPIs: ${r.kpis.join(', ') || '(none)'}
+<!-- ai-team-kit:end -->
+
+(Add this project's own notes below)
 `
 }
 

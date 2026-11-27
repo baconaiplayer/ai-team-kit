@@ -25,101 +25,113 @@ import { MemoryHubStore } from './store/memory'
 import { PgHubStore, applyHubMigrations, listHubMigrations } from './store/pg'
 import { applyImport, buildImportFile, readSource, type ImportConfig, type ImportFile } from './importer'
 import type { HubStore } from './store/types'
+import { getLocale, normalizeLocale, tr } from '../core/i18n'
+import { HUB_CLI, hubErrorText } from './messages'
+
+/** 指令列語言：HUB_LANG → getLocale()（--lang／AITEAM_LANG／系統 LANG） */
+const cliLocale = (env: NodeJS.ProcessEnv) => normalizeLocale(env.HUB_LANG) ?? getLocale(env)
 
 function storeFrom(env: NodeJS.ProcessEnv): HubStore {
   if (env.HUB_STORE === 'memory') return new MemoryHubStore()
-  if (!env.HUB_DATABASE_URL) throw new Error('要設 HUB_DATABASE_URL（放工作主機的金鑰檔，不進 repo）；只想試跑設 HUB_STORE=memory')
+  if (!env.HUB_DATABASE_URL) throw new Error(tr(HUB_CLI, cliLocale(env))('needDbUrl'))
   return new PgHubStore({ connectionString: env.HUB_DATABASE_URL, schema: env.HUB_SCHEMA || 'hub' })
 }
 export function hubFrom(env: NodeJS.ProcessEnv, store = storeFrom(env)): Hub {
-  if (!env.HUB_SECRET) throw new Error('要設 HUB_SECRET（至少 32 字）')
+  if (!env.HUB_SECRET) throw new Error(tr(HUB_CLI, cliLocale(env))('needSecret'))
   return createHub({ store, secret: env.HUB_SECRET, publicUrl: env.HUB_PUBLIC_URL, sessionHours: Number(env.HUB_SESSION_HOURS || 12) })
 }
 
-export async function main(argv: string[], baseEnv = process.env): Promise<number> {
+export async function main(argv0: string[], baseEnv = process.env): Promise<number> {
+  // --lang zh-TW|en：指令列輸出的語言（也可設 HUB_LANG）
+  const li = argv0.indexOf('--lang')
+  const argv = li >= 0 ? argv0.filter((_, i) => i !== li && i !== li + 1) : argv0
+  if (li >= 0 && normalizeLocale(argv0[li + 1])) baseEnv = { ...baseEnv, HUB_LANG: normalizeLocale(argv0[li + 1])! }
   const [cmd, ...rest] = argv
   // HUB_ENV_FILE 有設就讀進來（只讀不執行，服務檔不必 source 設定檔）；環境變數本身優先
   const envFile = baseEnv.HUB_ENV_FILE
   const env: NodeJS.ProcessEnv = envFile && existsSync(envFile) && cmd !== 'setup' ? { ...parseEnvFile(readFileSync(envFile, 'utf8')), ...baseEnv } : baseEnv
   const out = (s: string) => process.stdout.write(`${s}\n`)
+  const loc = cliLocale(env)
+  const t = tr(HUB_CLI, loc)
+  const sep = loc === 'en' ? ', ' : '、'
   switch (cmd) {
     case 'serve': {
-      if (!env.HUB_SERVICE_KEY || env.HUB_SERVICE_KEY.length < 24) throw new Error('要設 HUB_SERVICE_KEY（至少 24 字）')
+      if (!env.HUB_SERVICE_KEY || env.HUB_SERVICE_KEY.length < 24) throw new Error(t('needServiceKey'))
       const hub = hubFrom(env)
       const port = Number(env.HUB_PORT || 8787), host = env.HUB_HOST || '127.0.0.1'
-      await startHubServer({ hub, serviceKey: env.HUB_SERVICE_KEY, clientKey: env.HUB_CLIENT_KEY, trustProxy: env.HUB_TRUST_PROXY === 'none' ? 'none' : 'cloudflare', secureCookie: (env.HUB_PUBLIC_URL ?? '').startsWith('https://'), port, host })
-      out(`office-hub 啟動：http://${host}:${port}`)
+      await startHubServer({ hub, serviceKey: env.HUB_SERVICE_KEY, clientKey: env.HUB_CLIENT_KEY, trustProxy: env.HUB_TRUST_PROXY === 'none' ? 'none' : 'cloudflare', locale: normalizeLocale(env.HUB_LANG) ?? normalizeLocale(env.AITEAM_LANG) ?? undefined, secureCookie: (env.HUB_PUBLIC_URL ?? '').startsWith('https://'), port, host })
+      out(t('started', { url: `http://${host}:${port}` }))
       return await new Promise<number>(() => {}) // 常駐
     }
     case 'migrate': {
-      if (!env.HUB_DATABASE_URL) throw new Error('要設 HUB_DATABASE_URL')
+      if (!env.HUB_DATABASE_URL) throw new Error(t('needDb'))
       const client = new pg.Client({ connectionString: env.HUB_DATABASE_URL })
       await client.connect()
       try {
-        if (rest.includes('--dry')) { out(`有 ${listHubMigrations().length} 支：${listHubMigrations().map((m) => m.file).join('、')}`); return 0 }
+        if (rest.includes('--dry')) { out(t('migDry', { n: listHubMigrations().length, list: listHubMigrations().map((m) => m.file).join(sep) })); return 0 }
         const applied = await applyHubMigrations(client, env.HUB_SCHEMA || 'hub')
-        out(`跑了：${applied.join('、') || '（沒有新的）'}`)
+        out(t('migRan', { list: applied.join(sep) }))
         return 0
       } finally { await client.end() }
     }
     case 'bootstrap': {
       const [username, nickname] = rest
-      if (!username) throw new Error('用法：office-hub bootstrap <帳號> [暱稱]')
+      if (!username) throw new Error(t('usageBootstrap'))
       const hub = hubFrom(env)
-      if ((await hub.store.listAccounts()).some((a) => a.is_super)) throw new Error('已經有超管了，請登入畫面新增帳號')
+      if ((await hub.store.listAccounts()).some((a) => a.is_super)) throw new Error(t('superExists'))
       const a = await hub.store.insertAccount({ username: username.toLowerCase(), nickname: nickname ?? null, password_hash: null, is_super: true, status: 'active', source: 'manual' })
       const s = await hub.createSetupLink(a.id, 'system:bootstrap')
-      out(`第一位超管：${a.username}`)
-      out(`一次性設定密碼連結（只顯示這一次）：${s.url ?? `<HUB_PUBLIC_URL>/setup?t=${s.token}`}`)
+      out(t('firstSuper', { u: a.username }))
+      out(t('setupLinkOnce', { url: s.url ?? `<HUB_PUBLIC_URL>/setup?t=${s.token}` }))
       return 0
     }
     case 'setup-link': {
       const hub = hubFrom(env)
       const a = await hub.store.getAccountByUsername(String(rest[0] ?? '').toLowerCase())
-      if (!a) throw new Error('找不到這個帳號')
+      if (!a) throw new Error(hubErrorText('找不到這個帳號', loc))
       const s = await hub.createSetupLink(a.id, 'system:cli')
       out(s.url ?? `<HUB_PUBLIC_URL>/setup?t=${s.token}`)
       return 0
     }
     case 'import-read': {
       const [cfgPath, outPath] = rest
-      if (!cfgPath || !outPath) throw new Error('用法：office-hub import-read <設定檔> <輸出檔>')
+      if (!cfgPath || !outPath) throw new Error(t('usageImportRead'))
       const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as ImportConfig
-      const file = buildImportFile(await readSource(cfg, env), cfg, env)
+      const file = buildImportFile(await readSource(cfg, env), cfg, env, new Date(), loc)
       writeFileSync(outPath, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 })
-      out(`匯入檔：${outPath}（樓層 ${file.floors.length}、專案 ${file.projects.length}、帳號 ${file.accounts.length}）`)
-      for (const n of file.notes) out(`  注意：${n}`)
+      out(t('importFile', { f: outPath, floors: file.floors.length, projects: file.projects.length, accounts: file.accounts.length }))
+      for (const n of file.notes) out(`  ${t('note', { s: n })}`)
       return 0
     }
     case 'import': {
       const file = JSON.parse(readFileSync(String(rest[0]), 'utf8')) as ImportFile
       if (!rest.includes('--apply')) {
-        out(`乾跑：樓層 ${file.floors.map((f) => `${f.floor_no}F ${f.key}`).join('、')}；帳號 ${file.accounts.map((a) => a.username + (a.is_super ? '（超管）' : '')).join('、')}；決定人 ${Object.entries(file.deciders).map(([k, v]) => `${k}:${v.join('/')}`).join('；') || '無'}`)
-        out('加 --apply 才寫進 hub（帳號沒有密碼，每人一個一次性設定連結）')
+        out(t('dryRun', { floors: file.floors.map((f) => `${f.floor_no}F ${f.key}`).join(sep), accounts: file.accounts.map((a) => a.username + (a.is_super ? t('superTag') : '')).join(sep), deciders: Object.entries(file.deciders).map(([k, v]) => `${k}:${v.join('/')}`).join(loc === 'en' ? '; ' : '；') || t('none') }))
+        out(t('applyHint'))
         return 0
       }
-      const r = await applyImport(hubFrom(env), file)
-      out(`建了專案 ${r.projects.join('、') || '無'}、樓層 ${r.floors.join('、') || '無'}`)
-      for (const s of r.skipped) out(`  略過：${s}`)
-      for (const a of r.accounts) out(`  ${a.username}：${a.setup_url ?? `<HUB_PUBLIC_URL>/setup?t=${a.setup_token}`}（${a.expires_at} 前）`)
-      for (const [k, s] of Object.entries(r.floor_secrets)) out(`  專案 ${k} 的樓層金鑰（只顯示這一次，放那個專案的金鑰檔 HUB_FLOOR_SECRET）：${s}`)
+      const r = await applyImport(hubFrom(env), file, 'system:import', loc)
+      out(t('imported', { projects: r.projects.join(sep) || t('none'), floors: r.floors.join(sep) || t('none') }))
+      for (const s of r.skipped) out(`  ${t('skipped', { s })}`)
+      for (const a of r.accounts) out(`  ${t('accountLink', { u: a.username, url: a.setup_url ?? `<HUB_PUBLIC_URL>/setup?t=${a.setup_token}`, at: a.expires_at })}`)
+      for (const [k, s] of Object.entries(r.floor_secrets)) out(`  ${t('floorSecret', { k, s })}`)
       return 0
     }
     case 'setup': {
       const flag = (n: string) => { const i = rest.indexOf(`--${n}`); return i >= 0 ? rest[i + 1] : undefined }
-      const r = hubSetup({ hostname: flag('hostname'), tunnelId: flag('tunnel-id'), platform: flag('platform') as 'macos' | 'linux' | 'windows' | undefined, stateDir: baseEnv.KIT_STATE_DIR, apply: rest.includes('--apply') })
-      out(`== office-hub 安裝準備${rest.includes('--apply') ? '（動手）' : '（乾跑，加 --apply 才寫）'} ==`)
+      const r = hubSetup({ hostname: flag('hostname'), tunnelId: flag('tunnel-id'), platform: flag('platform') as 'macos' | 'linux' | 'windows' | undefined, stateDir: baseEnv.KIT_STATE_DIR, apply: rest.includes('--apply'), locale: loc })
+      out(t('setupHead', { apply: rest.includes('--apply') }))
       for (const f of r.files) out(`  ${f}`)
       for (const n of r.notes) out(`  ${n}`)
-      out('接下來（要老闆說才裝）：')
+      out(t('setupNext'))
       for (const l of r.install) out(`  ${l}`)
       return 0
     }
     default:
-      out('用法：office-hub setup｜serve｜migrate｜bootstrap｜setup-link｜import-read｜import（說明在 packages/hub/cli.ts 檔頭）')
+      out(t('usage'))
       return cmd ? 1 : 0
   }
 }
 
 const isMain = process.argv[1] && /packages[\\/]hub[\\/]cli\.ts$/.test(process.argv[1])
-if (isMain) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { process.stderr.write(`錯誤：${(e as Error).message}\n`); process.exit(1) })
+if (isMain) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { { const l = cliLocale(process.env); process.stderr.write(`${tr(HUB_CLI, l)('error', { m: hubErrorText((e as Error).message, l) })}\n`) }; process.exit(1) })

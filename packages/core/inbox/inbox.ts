@@ -25,7 +25,9 @@ import { fromApprovalRow } from '../owner'
 import { reviseMessage, validateDecisionMeta, type DecisionMeta } from '../owner/text'
 import type { ApprovalRow, DevState, Json, TaskRow } from '../store/types'
 import { devStateOf } from '../store/memory'
+import { tr } from '../i18n'
 import type { AiGuard } from './aiGuard'
+import { M } from './messages'
 import { planTask } from './planner'
 import { ToolSpecs } from './toolSpecs'
 import type { AiRunner, ContextProvider, Escalation, Handler, HandlerCtx, InboxTask, Notify, OutputChecker, OutputCheckResult, Plan, StepOutcome } from './types'
@@ -33,6 +35,9 @@ import type { AiRunner, ContextProvider, Escalation, Handler, HandlerCtx, InboxT
 export const MAX_FAILS = 3
 export const ESCALATE_TTL_MS = 3 * 86_400_000
 export const OWNER_PREFIX = '需要老闆：'
+/** 英文版的「需要老闆：」（兩種都認） */
+export const OWNER_PREFIX_EN = 'Needs owner: '
+const ownerPrefixOf = (s: string): string | null => [OWNER_PREFIX, OWNER_PREFIX_EN, 'Needs owner:'].find((p) => s.startsWith(p)) ?? null
 export const LOCAL_DEV_FLAG = 'ai_local_dev'
 export const LOCAL_DEV_MAX_FAILS = 2
 /** 本機開發會處理的任務類型（其他類型照樣能排，只要 payload 帶 dev） */
@@ -69,7 +74,8 @@ export function createInbox(o: InboxOptions) {
   const core = o.core
   const store = core.store
   const project = core.project
-  const specs = new ToolSpecs()
+  const msg = tr(M, project.locale)
+  const specs = new ToolSpecs(project.locale)
   const handlers = new Map<string, Handler>()
   const COO = o.ids?.coo ?? 'coo'
   const CTO = o.ids?.cto ?? 'cto'
@@ -123,7 +129,7 @@ export function createInbox(o: InboxOptions) {
     try {
       return await o.checker.check(c)
     } catch (e) {
-      return { ok: false, problems: [`檢查器出錯：${errMessage(e)}`] }
+      return { ok: false, problems: [msg('checkerError', { e: errMessage(e) })] }
     }
   }
 
@@ -142,7 +148,7 @@ export function createInbox(o: InboxOptions) {
     await patchTask(
       task,
       { status: 'doing', blocked_on: 'dev', last_error: null, payload: toJson({ ...p, ...(task.type === 'build_tool' ? { kind: 'code', ...(p.kind && p.kind !== 'code' ? { kind_from: p.kind } : {}) } : {}), dev }) },
-      { from: CTO, to: 'dev', reason: 'local_dev', note: note ?? `排進本機開發：「${String(p.tool ?? task.title).slice(0, 60)}」，寫好、推版上線後自動接回` },
+      { from: CTO, to: 'dev', reason: 'local_dev', note: note ?? msg('localDevQueued', { tool: String(p.tool ?? task.title).slice(0, 60) }) },
     )
   }
 
@@ -166,7 +172,7 @@ export function createInbox(o: InboxOptions) {
           {
             status: 'done', blocked_on: null, finished_at: nowIso(), last_error: null,
             payload: toJson({ ...(t.payload ?? {}), dev: { ...d, live_at: nowIso() } }),
-            result: toJson({ summary: `技術長在本機寫好「${tool}」並已上線，交回${who}`, result: { tool, kind: 'code', ready: true, commit: d.commit ?? null } }),
+            result: toJson({ summary: msg('localDevLive', { tool, who: String(who) }), result: { tool, kind: 'code', ready: true, commit: d.commit ?? null } }),
           },
           { ifStatus: 'doing' },
         )
@@ -174,12 +180,13 @@ export function createInbox(o: InboxOptions) {
         continue
       }
       if (d.state === 'failed') {
-        const reason = String(d.error ?? '未知').slice(0, 200)
+        const reason = String(d.error ?? msg('unknown')).slice(0, 200)
+        const n = Number(d.fails ?? LOCAL_DEV_MAX_FAILS)
         const ok = await store.updateTask(
           t.id,
           t.type === 'build_tool'
-            ? { status: 'cancelled', blocked_on: null, finished_at: nowIso(), result: toJson({ reason: 'tool_unavailable', summary: `技術長在本機試寫「${tool}」${d.fails ?? LOCAL_DEV_MAX_FAILS} 次沒寫成（${reason}），交回${who}改做法` }) }
-            : { status: 'failed', blocked_on: null, finished_at: nowIso(), last_error: `本機試了 ${d.fails ?? LOCAL_DEV_MAX_FAILS} 次沒做成：${reason}`, result: toJson({ error: `本機沒做成：${reason}` }) },
+            ? { status: 'cancelled', blocked_on: null, finished_at: nowIso(), result: toJson({ reason: 'tool_unavailable', summary: msg('localDevGaveUpTool', { tool, n, reason, who: String(who) }) }) }
+            : { status: 'failed', blocked_on: null, finished_at: nowIso(), last_error: msg('localDevGaveUpErr', { n, reason }), result: toJson({ error: msg('localDevGaveUpResult', { reason }) }) },
           { ifStatus: 'doing' },
         )
         if (ok) rep.gaveUp.push(t.id)
@@ -194,38 +201,39 @@ export function createInbox(o: InboxOptions) {
     const ref = task.ref_type && task.ref_id ? { type: task.ref_type, id: task.ref_id } : undefined
     const fromChat = !!(task.payload as { from_chat?: unknown } | null)?.from_chat
     // 團隊做不了、又沒有能按同意執行的後續動作：交給老闆（任務結束成 failed＋通報），不算做完
-    const needOwner = (why: string): StepOutcome => ({ kind: 'needs_owner', summary: `團隊做不了，要老闆處理：${why}`.slice(0, 1500) })
+    const needOwner = (why: string): StepOutcome => ({ kind: 'needs_owner', summary: msg('needOwner', { why }).slice(0, 1500) })
 
     const runAct: HandlerCtx['runAct'] = async (action, input, summary, opts) => {
       const r = await core.act(role.id, action, input, { taskId: task.id, ref, notify, ...(summary ? { summary } : {}), ...(opts ?? {}) })
       if (r.status === 'done') {
-        if (action === 'request_tool') return { kind: 'blocked_cto', ctoTaskId: String((r.result as { ctoTaskId?: string })?.ctoTaskId ?? ''), summary: summary ?? '缺工具，派技術長補' }
-        if (action === 'reassign_task') return { kind: 'handed', to: String((r.result as { to?: string })?.to ?? ''), summary: summary ?? '營運長改派' }
+        if (action === 'request_tool') return { kind: 'blocked_cto', ctoTaskId: String((r.result as { ctoTaskId?: string })?.ctoTaskId ?? ''), summary: summary ?? msg('toolRequested') }
+        if (action === 'reassign_task') return { kind: 'handed', to: String((r.result as { to?: string })?.to ?? ''), summary: summary ?? msg('cooReassigned') }
         const rs = (r.result as { summary?: unknown } | null)?.summary
         return { kind: 'done', summary: summary ?? (typeof rs === 'string' ? rs : action), actionId: r.actionId, result: r.result }
       }
-      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: `送決定人 ${r.shortCode}：${summary ?? action}` }
+      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: msg('awaitingWith', { code: r.shortCode, s: summary ?? action }) }
       if (r.status === 'failed') {
-        if (r.error.startsWith(OWNER_PREFIX)) return escalate(`${role.title}要做「${summary ?? action}」但${r.error.slice(OWNER_PREFIX.length)}`, 'other')
+        const pre = ownerPrefixOf(r.error)
+        if (pre) return escalate(msg('ownerPrefixEsc', { role: role.title, s: summary ?? action, rest: r.error.slice(pre.length) }), 'other')
         return { kind: 'failed', error: r.error }
       }
       switch (r.reason) {
         case 'red_line':
-          return escalate(`${role.title}的任務「${task.title}」需要做「${label(action)}」，這是紅線（只有老闆能做）。${summary ?? ''}同意＝老闆知道並自己處理。`, 'red_line')
+          return escalate(msg('redLineEsc', { role: role.title, task: task.title, label: label(action), s: summary ?? '' }), 'red_line')
         case 'no_permission':
-          if (role.tools[action] === 'L0') return escalate(`${role.title}的任務「${task.title}」需要做「${label(action)}」（只有老闆能做）：${summary ?? JSON.stringify(input).slice(0, 200)}。同意＝照這份參數由${role.title}執行一次。`, 'L0', { action, input })
-          return { kind: 'failed', error: `說明書沒列 ${action}` }
+          if (role.tools[action] === 'L0') return escalate(msg('l0Esc', { role: role.title, task: task.title, label: label(action), s: summary ?? JSON.stringify(input).slice(0, 200) }), 'L0', { action, input })
+          return { kind: 'failed', error: msg('notInJob', { action }) }
         case 'unknown_action':
-          return runAct('request_tool', { tool: action, need: `任務「${task.title}」要用 ${action}：${summary ?? ''}`, kind: 'code' }, `缺工具「${action}」，派技術長補`)
+          return runAct('request_tool', { tool: action, need: msg('unknownActionNeed', { task: task.title, action, s: summary ?? '' }), kind: 'code' }, msg('toolMissingSum', { tool: action }))
         case 'not_owner_matter':
-          return reroute(action, input, summary ?? `${role.title}要做「${label(action)}」`)
+          return reroute(action, input, summary ?? msg('wantsTo', { role: role.title, label: label(action) }))
         case 'budget':
-          return { kind: 'done', summary: `要花錢、本月預算不夠，已記進預算願望清單：${summary ?? action}`, result: { wishlisted: true, detail: r.detail } }
+          return { kind: 'done', summary: msg('budgetWish', { s: summary ?? action }), result: { wishlisted: true, detail: r.detail } }
         case 'daily_cap':
         case 'flag_off':
-          return { kind: 'retry', error: `${action} 被擋：${r.reason}${r.detail ? `（${r.detail}）` : ''}` }
+          return { kind: 'retry', error: msg('blocked', { action, reason: r.reason, detail: r.detail }) }
         default:
-          return { kind: 'failed', error: `${action} 被擋：${r.reason}` }
+          return { kind: 'failed', error: msg('blocked', { action, reason: r.reason }) }
       }
     }
 
@@ -237,10 +245,10 @@ export function createInbox(o: InboxOptions) {
         if (lv !== 'L2' && lv !== 'L3') continue
         if (!(await core.isAgentEnabled(r))) continue
         if (fromChat && o.noDelegateFromChat?.includes(r.id)) continue
-        return exec({ plan: 'delegate', to: r.id, title: `${label(action)}：${task.title}`.slice(0, 120), detail: `${why}\n照這份參數做：${JSON.stringify(input).slice(0, 600)}` })
+        return exec({ plan: 'delegate', to: r.id, title: msg('rerouteTitle', { label: label(action), task: task.title }).slice(0, 120), detail: msg('rerouteDetail', { why, json: JSON.stringify(input).slice(0, 600) }) })
       }
       if (fromChat) return needOwner(why)
-      return runAct('request_tool', { tool: `${action}_auto`, need: `任務「${task.title}」要做「${label(action)}」（${why.slice(0, 300)}）。這件不屬於要老闆授權的事，但目前沒有員工能自己做，需要一個讓 ${role.id} 能直接做的工具或放權。`, kind: 'code' }, `「${label(action)}」不用問老闆但沒人做得到，派技術長補工具`)
+      return runAct('request_tool', { tool: `${action}_auto`, need: msg('rerouteNeed', { task: task.title, label: label(action), why: why.slice(0, 300), roleId: role.id }), kind: 'code' }, msg('rerouteSum', { label: label(action) }))
     }
 
     const escalate: HandlerCtx['escalate'] = async (proposal, reason, followup, decision) => {
@@ -255,25 +263,26 @@ export function createInbox(o: InboxOptions) {
       const dec = validateDecisionMeta(
         {
           ...(decision ?? {
-            title: `${role.title}想做：${label(followup.action)}`,
-            why: `${role.title}在處理任務「${task.title}」，這一步只有老闆能決定。${proposal}`.slice(0, 400),
-            effect: `同意後由${role.title}照提案內容執行一次「${label(followup.action)}」。`,
-            scope: `任務「${task.title}」相關的範圍`,
+            title: msg('decTitle', { role: role.title, label: label(followup.action) }),
+            why: msg('decWhy', { role: role.title, task: task.title, proposal }).slice(0, 400),
+            effect: msg('decEffect', { role: role.title, label: label(followup.action) }),
+            scope: msg('decScope', { task: task.title }),
             revertible: false,
           }),
           type: route.type,
         },
         project.ownerTypes,
+        project.locale,
       )
-      if (!dec.ok) return { kind: 'retry', error: reviseMessage(dec.missing) }
+      if (!dec.ok) return { kind: 'retry', error: reviseMessage(dec.missing, project.locale) }
       const r = await core.act(role.id, 'escalate_to_owner', { proposal, reason: reason ?? 'other', followup, decision: dec.meta }, {
         taskId: task.id, ref, notify, summary: proposal.slice(0, 400), approvalTtlMs: ESCALATE_TTL_MS,
       })
-      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: `送決定人 ${r.shortCode}` }
-      if (r.status === 'done') return { kind: 'done', summary: '送決定人的提案直接通過（等級被調過）', actionId: r.actionId }
+      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: msg('awaiting', { code: r.shortCode }) }
+      if (r.status === 'done') return { kind: 'done', summary: msg('escalateDirect'), actionId: r.actionId }
       if (r.status === 'failed') return { kind: 'failed', error: r.error }
       if (r.reason === 'not_owner_matter') return reroute(followup.action, followup.input, proposal)
-      return { kind: 'retry', error: `送決定人被擋：${r.reason}${r.detail ? `（${r.detail}）` : ''}` }
+      return { kind: 'retry', error: msg('escalateBlocked', { reason: r.reason, detail: r.detail }) }
     }
 
     /** 規劃器挑的動作結果是「什麼都沒發生」：不算做完，請技術長補一個做得到的工具 */
@@ -292,7 +301,7 @@ export function createInbox(o: InboxOptions) {
         }
       }
       if (!nothing) return null
-      return [ob?.status, ob?.skipped, ob?.reason].filter((x) => typeof x === 'string' && x).join('、') || '沒有實際發出或建出東西'
+      return [ob?.status, ob?.skipped, ob?.reason].filter((x) => typeof x === 'string' && x).join(msg('listSep')) || msg('nothingDefault')
     }
 
     /** 會對外產出的動作：input 裡的字串送出前先檢查 */
@@ -311,7 +320,7 @@ export function createInbox(o: InboxOptions) {
         const out = await runAct(plan.action, plan.input, sum)
         if (out.kind === 'done' && 'result' in out) {
           const why = nothingDone(plan.action, out.result)
-          if (why) return runAct('request_tool', { tool: `${plan.action}_fit`, need: `任務「${task.title}」要做到「${sum ?? plan.action}」。現在用 ${plan.action} 做了但沒有實際效果（${why}），需要一個真的能做到這件事的工具。`, kind: 'code' }, `「${sum ?? plan.action}」現有工具做不到（${why}），派技術長補工具`)
+          if (why) return runAct('request_tool', { tool: `${plan.action}_fit`, need: msg('fitNeed', { task: task.title, s: sum ?? plan.action, action: plan.action, why }), kind: 'code' }, msg('fitSum', { s: sum ?? plan.action, why }))
         }
         return out
       }
@@ -321,53 +330,54 @@ export function createInbox(o: InboxOptions) {
         const parentAssignee = task.parent_task_id ? (await loadTask(task.parent_task_id))?.assignee : null
         const backAlready = (p.children ?? []).some((c) => c.assignee === plan.to)
         if (depth >= 2 || plan.to === parentAssignee || plan.to === task.created_by || backAlready) {
-          if (fromChat) return needOwner(`${role.title}的任務「${task.title}」轉了 ${depth + 1} 手還做不完（想再交給 ${plan.to}：${plan.title}）`)
-          if (p.tool_rejected) return escalate(`${role.title}的任務「${task.title}」轉了 ${depth + 1} 手還做不完，技術長也補不了工具。請老闆決定怎麼處理。`, 'other')
-          return runAct('request_tool', { tool: `${task.type}_direct`, need: `任務「${task.title}」轉了 ${depth + 1} 手還是沒人做得到（最後想交給 ${plan.to}：${plan.title}）。需要一個讓 ${role.id} 自己就能把這件做完的工具。`, kind: 'code' }, `「${task.title}」轉手太多次，派技術長補工具`)
+          const n = depth + 1
+          if (fromChat) return needOwner(msg('hopsChat', { role: role.title, task: task.title, n, to: plan.to, title: plan.title }))
+          if (p.tool_rejected) return escalate(msg('hopsRejected', { role: role.title, task: task.title, n }), 'other')
+          return runAct('request_tool', { tool: `${task.type}_direct`, need: msg('hopsNeed', { task: task.title, n, to: plan.to, title: plan.title, roleId: role.id }), kind: 'code' }, msg('hopsSum', { task: task.title }))
         }
-        if (fromChat && o.noDelegateFromChat?.includes(plan.to)) return needOwner(`${role.title}要交給 ${plan.to} 才能做：${plan.title}。`)
-        const out = await runAct('delegate_task', { to: plan.to, title: plan.title, detail: plan.detail ?? null, payload: { depth: depth + 1, ...(plan.difficulty ? { difficulty: plan.difficulty } : {}), ...(fromChat ? { from_chat: p.from_chat } : {}) } }, `派給 ${plan.to}：${plan.title}`)
+        if (fromChat && o.noDelegateFromChat?.includes(plan.to)) return needOwner(msg('noDelegateChat', { role: role.title, to: plan.to, title: plan.title }))
+        const out = await runAct('delegate_task', { to: plan.to, title: plan.title, detail: plan.detail ?? null, payload: { depth: depth + 1, ...(plan.difficulty ? { difficulty: plan.difficulty } : {}), ...(fromChat ? { from_chat: p.from_chat } : {}) } }, msg('delegatedTo', { to: plan.to, title: plan.title }))
         if (out.kind === 'done') return { kind: 'waiting_child', childId: String((out.result as { taskId?: string })?.taskId ?? ''), to: plan.to, summary: out.summary }
         return out
       }
       if (plan.plan === 'owner') return escalate(plan.proposal, plan.reason, plan.followup, plan.decision)
       if (plan.plan === 'close') {
         const kids = ((task.payload as { children?: { status?: string; summary?: string }[] } | null)?.children ?? [])
-        if (!kids.length) return { kind: 'failed', error: '沒有子任務不能直接收尾' }
-        return { kind: 'done', summary: `依子任務結果收尾：${plan.summary}（子任務：${kids.map((k) => k.summary ?? k.status).join('；').slice(0, 200)}）`, result: { closed_by_children: kids } }
+        if (!kids.length) return { kind: 'failed', error: msg('closeNoKids') }
+        return { kind: 'done', summary: msg('closeSum', { s: plan.summary, kids: kids.map((k) => k.summary ?? k.status).join(msg('kidsSep')).slice(0, 200) }), result: { closed_by_children: kids } }
       }
       // gap
-      if (fromChat) return needOwner(`${role.title}缺工具「${plan.tool}」：${plan.need}。`)
+      if (fromChat) return needOwner(msg('gapChat', { role: role.title, tool: plan.tool, need: plan.need }))
       if ((task.payload as { tool_rejected?: boolean } | null)?.tool_rejected) {
-        return escalate(`${role.title}的任務「${task.title}」缺工具「${plan.tool}」，技術長補不了。${plan.need}。請老闆決定怎麼處理。`, 'other')
+        return escalate(msg('gapRejected', { role: role.title, task: task.title, tool: plan.tool, need: plan.need }), 'other')
       }
-      return runAct('request_tool', { tool: plan.tool, need: plan.need, kind: plan.kind ?? 'code' }, `缺工具「${plan.tool}」，派技術長補`)
+      return runAct('request_tool', { tool: plan.tool, need: plan.need, kind: plan.kind ?? 'code' }, msg('toolMissingSum', { tool: plan.tool }))
     }
 
     const plan: HandlerCtx['plan'] = async (extra) => {
       const kids = (task.payload as { children?: unknown[] } | null)?.children
-      const hint = kids?.length ? '之前拆出去的子任務已經回來了（內容的 children）：用它們的結果把這張做完；不要再派給同一個人，做不到就 gap 或 owner。' : ''
+      const hint = kids?.length ? msg('kidsHint') : ''
       let note = [extra, hint].filter(Boolean).join('\n') || undefined
       for (let round = 0; round < 2; round++) {
         const p = await planTask({ core, specs, runner: o.runner, guard: o.guard, context: o.context }, role, task, note)
         if (!p.plan) {
-          if (p.skippedAi) return { kind: 'retry', error: `AI 額度：${p.skippedAi}，等額度恢復再做` }
-          return { kind: 'failed', error: `規劃不出來：${p.error ?? '未知'}` }
+          if (p.skippedAi) return { kind: 'retry', error: msg('aiCapRetry', { r: p.skippedAi }) }
+          return { kind: 'failed', error: msg('planFailedWith', { e: p.error ?? msg('unknown') }) }
         }
         // 對外產出：送出前檢查，不過就帶著問題重寫一次；還不過就不發（K2-5 checkOutput）
         if (p.plan.plan === 'act') {
           const chk = await outputProblems(p.plan.action, p.plan.input)
           if (!chk.ok) {
             if (round === 0) {
-              note = [note, `你上一次要發出的內容沒通過檢查：${chk.problems.join('；')}。照現況改寫後再送。`].filter(Boolean).join('\n')
+              note = [note, msg('checkRetryNote', { p: chk.problems.join(msg('kidsSep')) })].filter(Boolean).join('\n')
               continue
             }
-            return { kind: 'done', summary: `沒發出：內容兩次都沒通過檢查（${chk.problems.join('；').slice(0, 300)}）`, result: { blocked_by_check: true, problems: chk.problems } }
+            return { kind: 'done', summary: msg('checkBlockedSum', { p: chk.problems.join(msg('kidsSep')).slice(0, 300) }), result: { blocked_by_check: true, problems: chk.problems } }
           }
         }
         return exec(p.plan)
       }
-      return { kind: 'failed', error: '規劃不出來' }
+      return { kind: 'failed', error: msg('planFailed') }
     }
 
     return { role, task, notify, runAct, escalate, exec, plan, checkOutput: (c) => checkOutput({ ...c, agentId: role.id, taskId: task.id }) }
@@ -376,7 +386,7 @@ export function createInbox(o: InboxOptions) {
   // ─────────── 處理器 ───────────
 
   function registerHandler(key: string, h: Handler) {
-    if (!/^(\*|[a-z][a-z0-9_]*):[a-z][a-z0-9_]*$/.test(key)) throw new Error(`處理器的鍵要是「員工:類型」或「*:類型」：${key}`)
+    if (!/^(\*|[a-z][a-z0-9_]*):[a-z][a-z0-9_]*$/.test(key)) throw new Error(msg('handlerKey', { key }))
     handlers.set(key, h)
   }
 
@@ -387,7 +397,7 @@ export function createInbox(o: InboxOptions) {
 
   async function processTask(task: InboxTask, notify = o.notify): Promise<StepOutcome> {
     const role = core.getRole(task.assignee)
-    if (!role) return { kind: 'failed', error: `沒有 ${task.assignee} 這個員工` }
+    if (!role) return { kind: 'failed', error: msg('noSuchAgent', { id: task.assignee }) }
     const ctx = makeCtx(role, task, notify)
     const h = findHandler(task)
     try {
@@ -408,7 +418,7 @@ export function createInbox(o: InboxOptions) {
     )
     if (!o.alerts) return
     try {
-      await o.alerts.raise({ kind: 'task_needs_owner', key: `task_needs_owner:${task.id}`, title: `任務要老闆處理：${task.title}`.slice(0, 200), body: s, meta: { task_id: task.id, assignee: task.assignee } })
+      await o.alerts.raise({ kind: 'task_needs_owner', key: `task_needs_owner:${task.id}`, title: msg('needsOwnerTitle', { title: task.title }).slice(0, 200), body: s, meta: { task_id: task.id, assignee: task.assignee } })
     } catch {
       // 通報寫不進去不影響任務的結局（任務上已經標好 needs_owner）
     }
@@ -447,7 +457,7 @@ export function createInbox(o: InboxOptions) {
         if (fresh.attempts >= MAX_FAILS) {
           if (fresh.assignee === COO) {
             const coo = core.getRole(COO)
-            const r = coo ? await makeCtx(coo, fresh).escalate(`任務「${fresh.title}」營運長試了 ${fresh.attempts} 次還是做不完，最後的錯誤：${out.error.slice(0, 300)}。請老闆決定怎麼處理。`, 'other') : null
+            const r = coo ? await makeCtx(coo, fresh).escalate(msg('cooMaxEsc', { title: fresh.title, n: fresh.attempts, err: out.error.slice(0, 300) }), 'other') : null
             if (r?.kind === 'done' || r?.kind === 'needs_owner') await finalize(fresh, r)
             else if (r?.kind !== 'awaiting') await store.updateTask(task.id, { status: 'todo', last_error: out.error.slice(0, 500) })
             return
@@ -474,9 +484,9 @@ export function createInbox(o: InboxOptions) {
     for (const t of rows) {
       if (Date.now() - started > deadline) break
       const role = core.getRole(t.assignee)
-      if (!role) { out.push({ taskId: t.id, agent: t.assignee, type: t.type, outcome: 'failed', detail: '沒有這個員工' }); continue }
+      if (!role) { out.push({ taskId: t.id, agent: t.assignee, type: t.type, outcome: 'failed', detail: msg('noSuchAgentShort') }); continue }
       if (!enabled.has(role.id)) enabled.set(role.id, await core.isAgentEnabled(role))
-      if (!enabled.get(role.id)) { out.push({ taskId: t.id, agent: t.assignee, type: t.type, outcome: 'retry', detail: `${role.title}的總開關關著，逾期後營運長接手` }); continue }
+      if (!enabled.get(role.id)) { out.push({ taskId: t.id, agent: t.assignee, type: t.type, outcome: 'retry', detail: msg('agentOff', { role: role.title }) }); continue }
       const at = nowIso()
       const claimed = await store.updateTask(t.id, { status: 'doing', started_at: at, inbox_at: t.inbox_at ?? at, attempts: (t.attempts ?? 0) + 1 }, { ifStatus: 'todo', ifAttempts: t.attempts ?? 0 })
       if (!claimed) continue
@@ -507,12 +517,12 @@ export function createInbox(o: InboxOptions) {
       if (visibleToOwner(r)) continue
       const closed = await store.updateApprovalIfPending(r.id, {
         status: 'expired', decided_by: 'system', decided_at: nowIso(),
-        decision_note: '自動處理：決定人的清單看不到（沒有白話三段）或不屬於要老闆授權的事，改由團隊自己處理',
+        decision_note: msg('autoCloseNote'),
       })
       if (!closed) continue
       const role = core.getRole(r.agent_id)
       const task = await loadTask(r.task_id)
-      let outcome = '沒有任務可接'
+      let outcome = msg('noTaskToTake')
       if (role && task && task.status === 'awaiting_approval') {
         await store.updateTask(task.id, { status: 'doing' }, { ifStatus: 'awaiting_approval' })
         const doing = { ...task, status: 'doing' as const }
@@ -539,11 +549,11 @@ export function createInbox(o: InboxOptions) {
       const last: string = list[0]?.status ?? 'none'
       const ok = await store.updateTask(t.id, {
         status: 'done', finished_at: nowIso(),
-        result: toJson({ summary: `待確認已經結束（${last === 'expired' ? '過期' : last === 'none' ? '沒有待確認' : last}），這張結案`, reason: 'approval_closed', approval_status: last }),
+        result: toJson({ summary: msg('unstuckSum', { st: last === 'expired' ? msg('stExpired') : last === 'none' ? msg('stNone') : last }), reason: 'approval_closed', approval_status: last }),
       }, { ifStatus: 'awaiting_approval' })
       if (ok) {
         rep.unstuck.push(t.id)
-        await logAuto({ type: 'agent_task', id: t.id }, { reason: '任務卡在等決定人但已經沒有待確認', approval_status: last })
+        await logAuto({ type: 'agent_task', id: t.id }, { reason: msg('unstuckLog'), approval_status: last })
       }
     }
     return rep
@@ -564,8 +574,8 @@ export function createInbox(o: InboxOptions) {
       rep.approvalsReconciled.push(r.approval.id)
       if (r.status === 'done' || !o.alerts) continue
       await o.alerts.raise({
-        kind: 'task_needs_owner', key: `approval_unsettled:${r.approval.id}`, title: `同意了但沒有執行：${r.approval.summary}`.slice(0, 200),
-        body: `待確認 ${r.approval.short_code} 在 ${r.approval.decided_at ?? '?'} 由 ${r.approval.decided_by ?? '?'} 同意，之後執行中斷、沒有做成。任務已標失敗，要的話請員工重送。`,
+        kind: 'task_needs_owner', key: `approval_unsettled:${r.approval.id}`, title: msg('unsettledTitle', { s: r.approval.summary }).slice(0, 200),
+        body: msg('unsettledBody', { code: r.approval.short_code, at: r.approval.decided_at ?? '?', by: r.approval.decided_by ?? '?' }),
         meta: { approval_id: r.approval.id, task_id: r.approval.task_id },
       }).catch(() => null)
     }
@@ -580,10 +590,10 @@ export function createInbox(o: InboxOptions) {
       // 已經交老闆了（通報過）、或同意後執行中斷（可能做了一半，重來可能重複花錢）：不再轉一圈
       const tr = t.result as { needs_owner?: unknown; approval_unsettled?: unknown } | null
       if (tr?.needs_owner || tr?.approval_unsettled) continue
-      const err = String((t.result as { error?: string } | null)?.error ?? t.last_error ?? '執行失敗')
+      const err = String((t.result as { error?: string } | null)?.error ?? t.last_error ?? msg('runFailed'))
       if (t.assignee === COO) {
         if (!coo) continue
-        const r = await makeCtx(coo, t, notify).escalate(`任務「${t.title}」營運長接手後還是失敗：${err.slice(0, 300)}。請老闆決定。`, 'other')
+        const r = await makeCtx(coo, t, notify).escalate(msg('cooFailedEsc', { title: t.title, err: err.slice(0, 300) }), 'other')
         if (r.kind === 'awaiting' || r.kind === 'needs_owner') rep.overdueToOwner.push(t.id)
         if (r.kind === 'done' || r.kind === 'needs_owner') await finalize(t, r)
         continue
@@ -600,7 +610,7 @@ export function createInbox(o: InboxOptions) {
         if (!coo) continue
         const claimed = await store.updateTask(t.id, { status: 'doing', inbox_at: t.inbox_at ?? nowIso(), started_at: nowIso() }, { ifStatus: t.status })
         if (!claimed) continue
-        const r = await makeCtx(coo, { ...t, status: 'doing' }, notify).escalate(`任務「${t.title}」營運長也沒在期限內做完。${t.last_error ? `最後的狀況：${t.last_error.slice(0, 200)}。` : ''}請老闆決定。`, 'other')
+        const r = await makeCtx(coo, { ...t, status: 'doing' }, notify).escalate(msg('cooOverdueEsc', { title: t.title, last: t.last_error ? t.last_error.slice(0, 200) : null }), 'other')
         if (r.kind === 'awaiting') {
           rep.overdueToOwner.push(t.id)
           await patchTask(t, {}, { from: COO, to: 'owner', reason: 'overdue' })
@@ -633,15 +643,15 @@ export function createInbox(o: InboxOptions) {
       const tool = String(kp.tool ?? '')
       const kind = kp.kind === 'view' ? 'view' : 'code'
       if (kid.status === 'cancelled') {
-        await handTo(t, t.assignee, 'tool_rejected', { tool_rejected: true, tool }, `技術長補不了「${tool}」`)
+        await handTo(t, t.assignee, 'tool_rejected', { tool_rejected: true, tool }, msg('toolRejectedNote', { tool }))
         rep.toolReturned.push(t.id)
         continue
       }
       if (await toolExists({ tool, forAgent: t.assignee, kind })) {
-        await handTo(t, t.assignee, 'tool_ready', { tool_ready: kind === 'view' ? { view: tool, use: 'query_view' } : { action: tool } }, `技術長補好「${tool}」`)
+        await handTo(t, t.assignee, 'tool_ready', { tool_ready: kind === 'view' ? { view: tool, use: 'query_view' } : { action: tool } }, msg('toolReadyNote', { tool }))
         rep.toolReturned.push(t.id)
       } else {
-        await patchTask(t, { blocked_on: 'dev', payload: toJson({ ...(t.payload ?? {}), waiting_tool: { tool, kind } }) }, { from: CTO, to: 'dev', reason: 'needs_dev', note: `「${tool}」寫好了等上線，上線後自動回來` })
+        await patchTask(t, { blocked_on: 'dev', payload: toJson({ ...(t.payload ?? {}), waiting_tool: { tool, kind } }) }, { from: CTO, to: 'dev', reason: 'needs_dev', note: msg('waitDeployNote', { tool }) })
         rep.toolWaitingDev.push(t.id)
       }
     }
@@ -651,7 +661,7 @@ export function createInbox(o: InboxOptions) {
       const w = ((t.payload ?? {}) as { waiting_tool?: { tool: string; kind?: string } }).waiting_tool
       if (!w?.tool || devStateOf(t.payload as Json)) continue
       if (await toolExists({ tool: w.tool, forAgent: t.assignee, kind: w.kind === 'view' ? 'view' : 'code' })) {
-        await handTo(t, t.assignee, 'tool_ready', { tool_ready: { action: w.tool }, waiting_tool: null }, `「${w.tool}」上線了`)
+        await handTo(t, t.assignee, 'tool_ready', { tool_ready: { action: w.tool }, waiting_tool: null }, msg('toolLiveNote', { tool: w.tool }))
         rep.toolReturned.push(t.id)
       }
     }
@@ -665,7 +675,7 @@ export function createInbox(o: InboxOptions) {
           const r = (k.result ?? {}) as { summary?: string; reason?: string; error?: string }
           return { assignee: k.assignee, status: k.status, summary: String(r.summary ?? r.reason ?? r.error ?? '').slice(0, 300) }
         }),
-      }, `子任務做完 ${list.length} 張，回來接著做`)
+      }, msg('childDoneNote', { n: list.length }))
       rep.childReturned.push(t.id)
     }
     return rep
@@ -679,18 +689,18 @@ export function createInbox(o: InboxOptions) {
     const tool = String(p.tool ?? '')
     const forAgent = String(p.for_agent ?? '')
     const kind = p.kind === 'view' ? 'view' : 'code'
-    if (await toolExists({ tool, forAgent, kind })) return { kind: 'done', summary: `工具「${tool}」已經有了，交回 ${forAgent}`, result: { tool, kind, ready: true } }
+    if (await toolExists({ tool, forAgent, kind })) return { kind: 'done', summary: msg('toolExists', { tool, who: forAgent }), result: { tool, kind, ready: true } }
     if (kind === 'view' && o.buildView) {
       const built = await o.buildView({ tool, need: String(p.need ?? ''), forAgent, task: ctx.task }).catch(() => false)
-      if (built) return { kind: 'done', summary: `技術長建好唯讀 view「${tool}」，交回 ${forAgent}`, result: { tool, kind, ready: true } }
+      if (built) return { kind: 'done', summary: msg('viewBuilt', { tool, who: forAgent }), result: { tool, kind, ready: true } }
     }
     const who = core.getRole(forAgent)?.title ?? forAgent
-    if (!localDevGaveUp(ctx.task) && (await localDevOn())) return { kind: 'waiting_dev', summary: `「${tool}」要寫程式，排進技術長的本機開發（寫好、上線後交回${who}）` }
+    if (!localDevGaveUp(ctx.task) && (await localDevOn())) return { kind: 'waiting_dev', summary: msg('toolToDev', { tool, who }) }
     await store.updateTask(ctx.task.id, {
       status: 'cancelled', finished_at: nowIso(),
-      result: toJson({ reason: 'tool_unavailable', summary: `「${tool}」要寫程式，本機開發${localDevGaveUp(ctx.task) ? '試了沒寫成' : '沒開'}，補不了；交回${who}改用現有工具做` }),
+      result: toJson({ reason: 'tool_unavailable', summary: msg('toolUnavailableResult', { tool, gaveUp: localDevGaveUp(ctx.task), who }) }),
     })
-    return { kind: 'done', summary: `「${tool}」補不了（本機開發不可用），交回${who}改做法` }
+    return { kind: 'done', summary: msg('toolUnavailableSum', { tool, who }) }
   })
 
   /** 營運長接手（逾期、失敗、待確認過期） */
@@ -700,23 +710,24 @@ export function createInbox(o: InboxOptions) {
     if (tk.reason === 'approval_expired' && tk.approval) {
       const ap = tk.approval
       const origin = tk.from && core.getRole(tk.from) ? tk.from : ap.agent_id
-      await patchTask(t, { assignee: origin, payload: toJson({ ...(t.payload ?? {}), takeover: null }) }, { from: COO, to: 'owner', reason: 'resend', note: `上一筆 ${ap.short_code ?? ''} 過期，重送` })
-      const r = await core.act(ap.agent_id, ap.action, ap.input, { taskId: t.id, notify: ctx.notify, summary: `（再送一次）${ap.summary}`.slice(0, 400), approvalTtlMs: ESCALATE_TTL_MS })
-      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: `待確認過期，重送 ${r.shortCode}` }
-      if (r.status === 'done') return { kind: 'done', summary: '重送時直接做完（等級被調過）', actionId: r.actionId }
+      await patchTask(t, { assignee: origin, payload: toJson({ ...(t.payload ?? {}), takeover: null }) }, { from: COO, to: 'owner', reason: 'resend', note: msg('resendNote', { code: ap.short_code ?? '' }) })
+      const r = await core.act(ap.agent_id, ap.action, ap.input, { taskId: t.id, notify: ctx.notify, summary: msg('resendSummary', { s: ap.summary }).slice(0, 400), approvalTtlMs: ESCALATE_TTL_MS })
+      if (r.status === 'awaiting_approval') return { kind: 'awaiting', shortCode: r.shortCode, summary: msg('resendAwait', { code: r.shortCode }) }
+      if (r.status === 'done') return { kind: 'done', summary: msg('resendDone'), actionId: r.actionId }
       if (r.status === 'failed') return { kind: 'failed', error: r.error }
-      return { kind: 'retry', error: `重送被擋：${r.reason}` }
+      return { kind: 'retry', error: msg('resendBlocked', { r: r.reason }) }
     }
     const tries = ((t.escalations as Escalation[]) ?? []).filter((e) => e.to === COO).length
     const from = tk.from ?? t.origin_assignee ?? '?'
     if (tries >= 3 || from === COO) {
-      return ctx.escalate(`任務「${t.title}」已經被營運長接手 ${tries} 次還沒做完，最後的狀況：${String(tk.last_error ?? t.last_error ?? '逾期').slice(0, 300)}。請老闆決定怎麼處理。`, 'other')
+      return ctx.escalate(msg('takeoverMax', { title: t.title, n: tries, last: String(tk.last_error ?? t.last_error ?? msg('overdue')).slice(0, 300) }), 'other')
     }
     const fromRole = core.getRole(from)
-    const extra = `這張任務原本給 ${from}（${fromRole?.title ?? '?'}），因為「${tk.reason === 'failed' ? '連續失敗' : '逾期沒做完'}」交給你（營運長）。最後的錯誤：${String(tk.last_error ?? t.last_error ?? '沒有').slice(0, 300)}。你可以：改派給做得到的員工（act reassign_task）、拆小（delegate）、送決定人（owner，只限授權種類）、或缺工具（gap）。`
+    const failed = tk.reason === 'failed'
+    const extra = msg('takeoverExtra', { from, fromTitle: fromRole?.title ?? '?', failed, err: String(tk.last_error ?? t.last_error ?? msg('none')).slice(0, 300) })
     const out = await ctx.plan(extra)
     if (out.kind === 'failed' || out.kind === 'retry') {
-      return ctx.escalate(`任務「${t.title}」（原本給${fromRole?.title ?? from}）${tk.reason === 'failed' ? '連續失敗' : '逾期'}，營運長也排不出做法（${'error' in out ? out.error.slice(0, 200) : ''}）。請老闆決定。`, 'other')
+      return ctx.escalate(msg('takeoverNoPlan', { title: t.title, from: fromRole?.title ?? from, failed, e: 'error' in out ? out.error.slice(0, 200) : '' }), 'other')
     }
     if (out.kind === 'handed') {
       const fresh = await loadTask(t.id)
@@ -728,9 +739,9 @@ export function createInbox(o: InboxOptions) {
   /** 測試紅燈：那條分支已經轉綠就結案；不然排進技術長的本機開發修（修好推上去、CI 轉綠由 ci-report 結案） */
   registerHandler('*:ci_fix', async (ctx) => {
     const p = (ctx.task.payload ?? {}) as { branch?: string; failed_tests?: string[] }
-    if (p.branch && o.ciGreen && (await o.ciGreen(p.branch).catch(() => false))) return { kind: 'done', summary: `${p.branch} 測試已經轉綠，結案` }
-    if (!localDevGaveUp(ctx.task) && (await localDevOn())) return { kind: 'waiting_dev', summary: `排進技術長的本機開發修測試（${(p.failed_tests ?? []).slice(0, 3).join('、') || '看 CI'}）` }
-    return ctx.plan('測試紅燈、本機開發不可用：照失敗的測試名稱找出要改的地方；做不到就 gap 請補工具，不要送老闆（不是五種之一）。')
+    if (p.branch && o.ciGreen && (await o.ciGreen(p.branch).catch(() => false))) return { kind: 'done', summary: msg('ciGreen', { b: p.branch }) }
+    if (!localDevGaveUp(ctx.task) && (await localDevOn())) return { kind: 'waiting_dev', summary: msg('ciQueued', { tests: (p.failed_tests ?? []).slice(0, 3).join(msg('listSep')) || msg('ciSeeCi') }) }
+    return ctx.plan(msg('ciPlanNote'))
   })
 
   /** 排程停了或失敗：恢復了就結案；兩天沒恢復轉技術長 */
@@ -738,13 +749,13 @@ export function createInbox(o: InboxOptions) {
     const p = (ctx.task.payload ?? {}) as { job?: string; fix_sent?: boolean }
     const job = String(p.job ?? ctx.task.ref_id ?? '')
     const st = o.dutyHealth && job ? await o.dutyHealth(job).catch(() => 'unknown' as const) : 'unknown'
-    if (st === 'ok') return { kind: 'done', summary: `排程「${job}」恢復正常，結案` }
+    if (st === 'ok') return { kind: 'done', summary: msg('dutyOk', { job }) }
     const ageH = (now().getTime() - Date.parse(ctx.task.created_at)) / 3600_000
     if (ageH >= 48 && !p.fix_sent && ctx.role.id !== CTO) {
       await store.updateTask(ctx.task.id, { payload: toJson({ ...(ctx.task.payload ?? {}), fix_sent: true }) })
-      return ctx.exec({ plan: 'delegate', to: CTO, title: `修排程：${job}（兩天沒恢復）`, detail: `排程「${job}」停了或失敗超過兩天，負責人 ${ctx.role.title} 處理不了，請技術長修。` })
+      return ctx.exec({ plan: 'delegate', to: CTO, title: msg('dutyFixTitle', { job }), detail: msg('dutyFixDetail', { job, role: ctx.role.title }) })
     }
-    return { kind: 'retry', error: `排程「${job}」還沒恢復（${st}），下一場再看` }
+    return { kind: 'retry', error: msg('dutyRetry', { job, st }) }
   })
 
   /** 資深產品經理派的調整：那位 PM 有登記「補規劃」就照它跑，沒有就交規劃器 */

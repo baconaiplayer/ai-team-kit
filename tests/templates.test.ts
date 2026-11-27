@@ -60,6 +60,12 @@ describe('K3-4 範本：基本班底與選用角色', () => {
       if (toolKindOf(r.id) === 'readonly') expect(tools, r.id).not.toMatch(/Write|Edit|Bash/)
     }
     expect(readFileSync('templates/.claude/agents/{{KEY}}-cto.md', 'utf8')).not.toMatch(/請技術長補工具/)
+    // 英文版（templates/i18n/en/）同一支產生器產
+    const en = [...(await loadRolesFromDir('templates/i18n/en/agents')), ...(await loadRolesFromDir('templates/i18n/en/agents/optional'))]
+    for (const r of en) {
+      const f = `templates/i18n/en/.claude/agents/${agentMarkdownFile(r.id)}`
+      expect(readFileSync(f, 'utf8'), `${f} 落後了，跑 npm run gen:agents`).toBe(agentMarkdown(r, 'en'))
+    }
   })
   it('.claude/agents 每一支都有模組管的那一段、名字用 {{KEY}}', () => {
     const files = readdirSync('templates/.claude/agents')

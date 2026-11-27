@@ -2,6 +2,18 @@
 
 格式：每一版一段，第一行是「這版學會了什麼」（一句話，會放進週報）。版本照 semver：修正＝patch、加功能＝minor、專案要配合改的＝major（附升級說明）。
 
+## 0.7.0（2026-11-27）
+
+這版學會了：使用者在 AI 對話框說一句「幫我安裝」就要能用到底——不用 Docker、不用網址、不用打指令，對話框本身就是操作介面。
+
+- 加：一鍵安裝與上班：`npx ai-team-kit setup`（init → npm install → 背景上班）、`start [--background]`、`stop`。
+- 加：在對話框操作團隊：`status`、`approvals`、`approve／reject／revise <編號>`、`ask "<要做的事>"`、`asks`；團隊上班時都經過它的本機 API（只聽 127.0.0.1、要金鑰）。專案的 CLAUDE.md／AGENTS.md 有「使用者說的話 → 執行的指令」對照表，給 AI 讀的安裝說明（docs/INSTALL-FOR-AI.md）改成從頭做到尾、缺 Node.js 只問一次。
+- 加：內建資料庫 PGlite（不用 Docker、不用 Supabase）：跟 Postgres 同一份程式與 migration；整套 Postgres 測試對 PGlite 全綠。migration 0001 只有 PG13 以前才裝 pgcrypto。
+- 加：Telegram 主動收訊息（不需要對外網址）：`telegram setup --token`、第一次印綁定碼；待確認推到 Telegram，回「同意／approve」就執行；其他話交給團隊處理、做完回覆。
+- 加：本機網頁儀表板（待確認、團隊、最近做的事、AI 用量；一次性網址換 cookie、寫入要同源）。
+- 加：英文語言包（`defineProject({ locale: 'en' })`、`--lang en`、`AITEAM_LANG`）：給老闆的訊息、給 AI 的指示、指令列、office-hub、英文範本（職位說明書、CLAUDE.md、PRD、決定紀錄…）；中英文的回覆都聽得懂。
+- 改：`init` 的下一步改成內建資料庫與背景上班；略過 .DS_Store 這類系統檔。測試固定 `AITEAM_LANG=zh-TW`。
+
 ## 0.6.1（2026-11-27）
 
 這版學會了：模組直接帶 TypeScript 原始碼，從 GitHub 安裝時不會裝開發用的套件，型別定義要放在正式相依。

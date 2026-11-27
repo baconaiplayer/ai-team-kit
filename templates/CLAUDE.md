@@ -6,6 +6,24 @@
 
 {{NAME}}（代號 `{{KEY}}`）：{{ONE_LINE}}。產品需求正本在 `docs/spec/{{KEY}}-prd.html`（開發 PM 維護，開工前讀、做完寫回現況）。
 
+## 跟 AI 團隊一起做事（給 AI 助理：使用者在對話框說的話 → 你執行的指令）
+
+團隊在背景上班（`npx ai-team-kit start --background`）。使用者不用打指令，你照這張表幫他做：
+
+| 使用者說 | 你執行 |
+|---|---|
+| 團隊在做什麼／進度 | `npx ai-team-kit status` |
+| 有沒有要我決定的 | `npx ai-team-kit approvals`（講清楚每件的為什麼、同意後會怎樣、實際會執行什麼） |
+| 同意（某一件） | `npx ai-team-kit approve <編號>` |
+| 駁回（加原因） | `npx ai-team-kit reject <編號> <原因>` |
+| 改一下再送 | `npx ai-team-kit revise <編號> <要改哪裡>` |
+| 幫我做…（一件工作、一個功能） | `npx ai-team-kit ask "<他說的事>"`；之後 `npx ai-team-kit asks` 看結果 |
+| 下班／上班 | `npx ai-team-kit stop`／`npx ai-team-kit start --background` |
+| 想在手機收通知 | 請他跟 Telegram 的 @BotFather 要 token → `npx ai-team-kit telegram setup --token <token>` → 重新上班 |
+
+- **同意、駁回只照使用者明確說的做**，不要替他決定；編號對不上就先列出來問。
+- 小改動（改字、修一個小錯）你可以直接做；大一點的功能交給團隊（ask），讓 PM 排進計畫、技術長做，五種授權的事會自動回來問他。
+
 ## 共同規矩（模組核心，專案只能加不能拿掉）
 
 - **只有錢和五種授權找老闆**：花錢、刪資料、換密碼／改權限／帳號、動客人的錢或權益、對外公開。其他自己做；做不到就 `request_tool` 請技術長補工具，不丟「需要人工處理」。

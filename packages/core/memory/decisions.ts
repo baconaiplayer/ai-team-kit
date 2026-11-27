@@ -24,6 +24,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TaskForMatch } from './pure'
+import { getLocale, tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export interface DecisionCheck {
   forbid: string[]
@@ -123,12 +125,13 @@ export function parseFrontMatter(text: string): { data: Record<string, unknown>;
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).map((s) => s.trim()).filter(Boolean) : typeof v === 'string' && v.trim() ? [v.trim()] : [])
 
 /** 一個檔 → 一條決定；格式不對回 null＋原因 */
-export function parseDecision(file: string, text: string): { decision: TeamDecision | null; error?: string } {
+export function parseDecision(file: string, text: string, locale: Locale = getLocale()): { decision: TeamDecision | null; error?: string } {
+  const msg = tr(M, locale)
   const { data, body } = parseFrontMatter(text)
   const rule = String(data.rule ?? '').trim()
-  if (rule.length < 4) return { decision: null, error: `${file}：rule 要 4 字以上` }
+  if (rule.length < 4) return { decision: null, error: msg('decRule', { file }) }
   const date = String(data.date ?? '').trim()
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { decision: null, error: `${file}：date 要是 YYYY-MM-DD` }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { decision: null, error: msg('decDate', { file }) }
   const code = String(data.code ?? file.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.md$/, '')).trim()
   const pr = Math.round(Number(data.priority ?? 5))
   let check: DecisionCheck | null = null
@@ -137,7 +140,7 @@ export function parseDecision(file: string, text: string): { decision: TeamDecis
     const co = c as Record<string, unknown>
     check = { forbid: asList(co.forbid), regex: asList(co.regex), kinds: asList(co.kinds).map((k) => k.toLowerCase()) }
     for (const r of check.regex) {
-      try { new RegExp(r) } catch { return { decision: null, error: `${file}：check.regex 寫錯：${r}` } }
+      try { new RegExp(r) } catch { return { decision: null, error: msg('decRegex', { file, r }) } }
     }
     if (!check.forbid.length && !check.regex.length) check = null
   }
@@ -157,7 +160,7 @@ export function parseDecision(file: string, text: string): { decision: TeamDecis
 }
 
 /** 讀一個資料夾的決定；被取代的（superseded_by 有值）不讀。回 decisions＋格式錯的清單 */
-export function loadDecisions(dir: string): { decisions: TeamDecision[]; errors: string[]; superseded: string[] } {
+export function loadDecisions(dir: string, locale: Locale = getLocale()): { decisions: TeamDecision[]; errors: string[]; superseded: string[] } {
   let files: string[] = []
   try {
     files = readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md').sort()
@@ -168,7 +171,7 @@ export function loadDecisions(dir: string): { decisions: TeamDecision[]; errors:
   const errors: string[] = []
   const superseded: string[] = []
   for (const f of files) {
-    const r = parseDecision(f, readFileSync(join(dir, f), 'utf8'))
+    const r = parseDecision(f, readFileSync(join(dir, f), 'utf8'), locale)
     if (!r.decision) { errors.push(r.error ?? f); continue }
     if (r.decision.supersededBy) { superseded.push(r.decision.code); continue }
     decisions.push(r.decision)

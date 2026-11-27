@@ -7,6 +7,8 @@
  */
 import type { Registry } from '../agentCore/registry'
 import type { ActionLevel, AgentRole } from '../agentCore/types'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export interface ToolSpec {
   desc: string
@@ -45,12 +47,47 @@ export const CORE_TOOL_SPECS: Record<string, ToolSpec> = {
   },
 }
 
+/** 英文版的核心工具說明（project.locale === 'en' 時給規劃器看；input 的欄位名一樣） */
+export const CORE_TOOL_SPECS_EN: Record<string, ToolSpec> = {
+  escalate_to_owner: {
+    desc: "Send to the decider for approval (L1). Only for things that need the owner's authority (spending money, deleting data, changing passwords/permissions/accounts, touching customers' money or rights, publishing externally, plus any kinds the project lists), red lines, or L0. Never use it for reassigning, authorizing someone else, missing data or anything else (the system blocks it; do it yourself, delegate, or request a tool). Write a complete proposal; if there is a concrete action, put it in followup and it runs with exactly those parameters once approved",
+    input: '{"proposal":"one paragraph","reason":"owner-authority kind or red_line|L0","followup":{"action":"action name","input":{}}}',
+  },
+  request_tool: {
+    desc: 'Missing tool: use when none of the listed actions can do this. Goes to the CTO (a read-only view for data lookups, the local dev worker for anything that needs code); once built, this task comes back to you automatically to try again',
+    input: '{"tool":"wanted action name (lowercase, underscores)","need":"what it should do, its input and output","kind":"view|code"}',
+  },
+  delegate_task: {
+    desc: 'Split the work and hand it to another agent (they use their own permissions). When the subtask is done its result comes back to you',
+    input: '{"to":"agent id","title":"one sentence","detail":"what to do and why"}',
+  },
+  query_view: {
+    desc: 'Read a read-only view the CTO built (tool_ready in the task content tells you which one) and use the data to finish the task',
+    input: '{"view":"vw_xxx","limit":50}',
+  },
+  chat_task: {
+    desc: 'Leave a note on this task (ask a colleague, log progress)',
+    input: '{"text":"one sentence"}',
+  },
+  reassign_task: {
+    desc: '(COO) Reassign this task to another agent whose tools can do it',
+    input: '{"to":"agent id","note":"why them and how they should do it"}',
+  },
+}
+
 export class ToolSpecs {
-  private specs = new Map<string, ToolSpec>(Object.entries(CORE_TOOL_SPECS))
+  private specs: Map<string, ToolSpec>
+  private readonly locale: Locale
+
+  constructor(locale: Locale = 'zh-TW') {
+    this.locale = locale
+    this.specs = new Map<string, ToolSpec>(Object.entries(locale === 'en' ? CORE_TOOL_SPECS_EN : CORE_TOOL_SPECS))
+  }
 
   register(name: string, spec: ToolSpec) {
-    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`工具名只能小寫英數底線：${name}`)
-    if (!spec.desc?.trim() || !spec.input?.trim()) throw new Error(`工具 ${name} 要有 desc 與 input`)
+    const msg = tr(M, this.locale)
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(msg('toolNameErr', { name }))
+    if (!spec.desc?.trim() || !spec.input?.trim()) throw new Error(msg('toolSpecErr', { name }))
     this.specs.set(name, spec)
   }
   get(name: string): ToolSpec | undefined {

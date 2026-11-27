@@ -19,12 +19,14 @@ import type { AiGuard } from '../inbox/aiGuard'
 import type { AiRunner, OutputChecker } from '../inbox/types'
 import { isDecider } from '../owner/deciders'
 import type { MeetingMessageRow, MeetingRow } from '../store/types'
+import { tr, type Locale } from '../i18n'
 import { IDLE_CLOSE_MS, parseDecisionIntent, type AgendaItem } from './agenda'
 import {
-  MEETING_LABEL, QUEUE_STALE_MS, ROOMS_BUSY_TEXT, dueHoursOf, draftText, isTeamKind, parseWrapUp, queueOrder, sensitiveTextType, wrapPrompt, wrapUpText,
+  QUEUE_STALE_MS, dueHoursOf, draftText, isTeamKind, meetingLabel, parseWrapUp, queueOrder, roomsBusyText, sensitiveTextType, wrapPrompt, wrapUpText,
   type TeamKind, type WrapItem, type WrapUp,
 } from './kinds'
 import type { OwnerMeeting } from './meeting'
+import { M } from './messages'
 
 export interface MeetingRoomsOptions {
   core: AgentCore
@@ -68,10 +70,13 @@ export interface TeamMeetingInput {
 
 type Dispatched = { item: WrapItem; result: string; taskId?: string | null; approvalId?: string | null }
 
-const DEFAULT_STAGES: Record<TeamKind, string[]> = {
-  standup: ['報告昨天做了什麼、今天要做什麼、卡在哪（三句內，有數字附出處）'],
-  ideation: ['帶數據提一個點子', '挑戰別人的點子、投票選出最值得做的'],
-  emergency: ['你查到的原因與影響範圍', '建議怎麼處理、誰負責'],
+const defaultStages = (locale: Locale): Record<TeamKind, string[]> => {
+  const t = tr(M, locale)
+  return {
+    standup: [t('stage_standup')],
+    ideation: [t('stage_ideation1'), t('stage_ideation2')],
+    emergency: [t('stage_emergency1'), t('stage_emergency2')],
+  }
 }
 
 export function createMeetingRooms(o: MeetingRoomsOptions) {
@@ -80,6 +85,12 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   const now = o.now ?? (() => new Date())
   const iso = () => now().toISOString()
   const deciders = core.project.deciders
+  const locale = core.project.locale
+  const t = tr(M, locale)
+  const sep = locale === 'en' ? ': ' : '：'
+  const listSep = locale === 'en' ? ', ' : '、'
+  const labelOf = (kind: string) => meetingLabel(kind, locale)
+  const ROOMS_BUSY = roomsBusyText(locale)
   const nameOf = (id: string) => core.getRole(id)?.title ?? id
   const isAgent = (id: string) => !!core.getRole(id)
   const teamHost = (k: TeamKind) => o.teamHosts?.[k] ?? (k === 'ideation' ? (isAgent('cmo') ? 'cmo' : 'coo') : 'coo')
@@ -89,7 +100,7 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
 
   async function load(id: string): Promise<MeetingRow> {
     const m = await store.getMeeting(id)
-    if (!m) throw new Error('找不到這場會議')
+    if (!m) throw new Error(t('notFound'))
     return m
   }
 
@@ -118,18 +129,17 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
     }
   }
 
-  const transcript = (msgs: MeetingMessageRow[]) => msgs.filter((x) => x.kind === 'say' || x.kind === 'system').slice(-30).map((x) => `${isAgent(x.speaker) ? nameOf(x.speaker) : x.speaker}：${x.text}`).join('\n')
+  const transcript = (msgs: MeetingMessageRow[]) => msgs.filter((x) => x.kind === 'say' || x.kind === 'system').slice(-30).map((x) => `${isAgent(x.speaker) ? nameOf(x.speaker) : x.speaker}${sep}${x.text}`).join('\n')
 
   function speakerPrompt(m: MeetingRow, agent: string, extra = '') {
     const role = core.getRole(agent)
-    return `你是「${core.project.name}」AI 團隊的「${role?.title ?? agent}」（${role?.department ?? ''}），在「${MEETING_LABEL[m.kind] ?? m.kind}」（${m.topic}）發言。` +
-      `120 字內、繁體中文、不客套、不用 emoji；講數字要附出處，查不到說查不到；不要替決定人做決定。${extra ? `\n${extra}` : ''}`
+    return t('speaker', { project: core.project.name, title: role?.title ?? agent, dept: role?.department ?? '', label: labelOf(m.kind) ?? m.kind, topic: m.topic, extra })
   }
 
   /** 讓一位 AI 員工回一句（沒有 AI 用固定句） */
   async function speak(m: MeetingRow, agent: string, extra: string, fallback: string, meta?: Record<string, unknown>) {
     const msgs = await store.listMeetingMessages(m.id)
-    const raw = await ai(m, agent, `team:meeting:${m.kind}`, speakerPrompt(m, agent, extra), `最近的對話：\n${transcript(msgs) || '（還沒有人說話）'}`)
+    const raw = await ai(m, agent, `team:meeting:${m.kind}`, speakerPrompt(m, agent, extra), t('recentTalk', { s: transcript(msgs) || t('noTalk') }))
     return post(m, 'say', (raw ?? fallback).slice(0, 600), meta, agent)
   }
 
@@ -146,31 +156,31 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   // ───────────────────────────── 散會整理 ─────────────────────────────
 
   async function dispatchItems(m: MeetingRow, w: WrapUp): Promise<Dispatched[]> {
-    const label = MEETING_LABEL[m.kind] ?? '會議'
+    const label = labelOf(m.kind) ?? t('meetingWord')
     const out: Dispatched[] = []
     for (const it of w.items) {
-      if (!isAgent(it.to)) { out.push({ item: it, result: `沒派成：沒有 ${it.to} 這位員工` }); continue }
+      if (!isAgent(it.to)) { out.push({ item: it, result: t('noSuchAgent', { s: it.to }) }); continue }
       if (it.ownerType) {
         // 同意後真的派出去：後續動作＝主持人派任務給負責人（delegate_task，同意那一刻走 act 的同一條路執行）
         const followup = {
           action: 'delegate_task',
-          input: { to: it.to, title: `${label}決議：${it.title}`.slice(0, 200), detail: it.detail || null, type: 'meeting_action', dueHours: it.dueHours, payload: { meeting_id: m.id, meeting_kind: m.kind, decision: w.decision.slice(0, 300), owner_type: it.ownerType } },
+          input: { to: it.to, title: t('actionTitle', { label, title: it.title }).slice(0, 200), detail: it.detail || null, type: 'meeting_action', dueHours: it.dueHours, payload: { meeting_id: m.id, meeting_kind: m.kind, decision: w.decision.slice(0, 300), owner_type: it.ownerType } },
         }
         const r = await core.act(m.host, 'escalate_to_owner', {
-          proposal: `${label}「${m.topic}」的決議：請${nameOf(it.to)}「${it.title}」。${it.detail}`.slice(0, 600), reason: it.ownerType, followup,
-          decision: { type: it.ownerType, title: `${nameOf(it.to)}要做：${it.title}`.slice(0, 120), why: `${label}討論的結論：${w.decision}`.slice(0, 600), effect: `同意後由${nameOf(it.to)}去做：${it.detail || it.title}`.slice(0, 600), scope: `「${it.title}」這一件`.slice(0, 200), revertible: false },
-        }, { summary: `會議決議要老闆確認：${it.title}`.slice(0, 200), approvalTtlMs: 3 * 86_400_000 })
-        out.push({ item: it, result: r.status === 'awaiting_approval' ? '送老闆待確認' : `沒送成：${r.status === 'blocked' ? r.reason : r.status}`, approvalId: r.status === 'awaiting_approval' ? r.approvalId : null })
+          proposal: t('escProposal', { label, topic: m.topic, who: nameOf(it.to), title: it.title, detail: it.detail }).slice(0, 600), reason: it.ownerType, followup,
+          decision: { type: it.ownerType, title: t('escTitle', { who: nameOf(it.to), title: it.title }).slice(0, 120), why: t('escWhy', { label, s: w.decision }).slice(0, 600), effect: t('escEffect', { who: nameOf(it.to), s: it.detail || it.title }).slice(0, 600), scope: t('escScope', { s: it.title }).slice(0, 200), revertible: false },
+        }, { summary: t('escSummary', { s: it.title }).slice(0, 200), approvalTtlMs: 3 * 86_400_000 })
+        out.push({ item: it, result: r.status === 'awaiting_approval' ? t('sentToOwner') : t('notSent', { s: r.status === 'blocked' ? r.reason : r.status }), approvalId: r.status === 'awaiting_approval' ? r.approvalId : null })
         continue
       }
       try {
         const { id } = await core.createTask({
-          createdBy: m.host, assignee: it.to, type: 'meeting_action', title: `${label}決議：${it.title}`.slice(0, 200), dueHours: it.dueHours,
+          createdBy: m.host, assignee: it.to, type: 'meeting_action', title: t('actionTitle', { label, title: it.title }).slice(0, 200), dueHours: it.dueHours,
           payload: { detail: it.detail, meeting_id: m.id, meeting_kind: m.kind, decision: w.decision.slice(0, 300) },
         })
-        out.push({ item: it, result: `已派，${Math.round(it.dueHours / 24)} 天內`, taskId: id })
+        out.push({ item: it, result: t('assigned', { n: Math.round(it.dueHours / 24) }), taskId: id })
       } catch (e) {
-        out.push({ item: it, result: `沒派成：${(e as Error).message.slice(0, 80)}` })
+        out.push({ item: it, result: t('notAssigned', { s: (e as Error).message.slice(0, 80) }) })
       }
     }
     return out
@@ -181,8 +191,8 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
     const cmd = await store.getPmCommand(m.pm_command_id)
     if (!cmd) return
     await store.insertPmCommand({
-      text: `（來自會議）${m.topic}`.slice(0, 500), source: 'meeting', target: cmd.target, status: 'done',
-      reply: draft ? text : `討論會議的總結：\n${text}\n（要接著聊就說「繼續討論剛剛那件」）`,
+      text: t('fromMeeting', { s: m.topic }).slice(0, 500), source: 'meeting', target: cmd.target, status: 'done',
+      reply: draft ? text : t('postBackSummary', { s: text }),
       created_by: cmd.created_by, created_by_owner: cmd.created_by_owner, created_by_permissions: cmd.created_by_permissions,
       meta: { from_meeting: m.id, ...(draft ? { meeting_draft: true } : {}) },
     })
@@ -195,15 +205,15 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   async function wrapUp(id: string, opt: { idle?: boolean; by?: string } = {}): Promise<boolean> {
     const m0 = await store.getMeeting(id)
     if (!m0 || m0.status !== 'open' || m0.kind === 'decisions') return false
-    if (!(await store.updateMeeting(id, { outcome: '整理結論中' }, { ifStatus: 'open', ifOutcomeNull: true }))) return false
+    if (!(await store.updateMeeting(id, { outcome: t('wrapping') },{ ifStatus: 'open', ifOutcomeNull: true }))) return false
     try {
       await wrapUpInner(id, opt)
     } catch (e) {
       // 整理到一半出錯（檢查器、AI、派任務…）：一定要散會，不然會議室永遠被佔著（outcome 已經寫了「整理結論中」，說話與巡查都進不來）
       const cur = await store.getMeeting(id)
       if (cur?.status === 'open') {
-        await store.updateMeeting(id, { status: 'closed', closed_reason: opt.idle ? 'idle' : 'end', closed_at: iso(), outcome: '整理失敗', typing: [] }).catch(() => false)
-        await post(cur, 'summary', `散會整理失敗：${(e instanceof Error ? e.message : String(e)).slice(0, 120)}。這場沒有派任何待辦，要的話請重開一場。`, { wrap_error: true }, 'system').catch(() => null)
+        await store.updateMeeting(id, { status: 'closed', closed_reason: opt.idle ? 'idle' : 'end', closed_at: iso(), outcome: t('wrapFailedOutcome'), typing: [] }).catch(() => false)
+        await post(cur, 'summary', t('wrapFailed', { s: (e instanceof Error ? e.message : String(e)).slice(0, 120) }),{ wrap_error: true }, 'system').catch(() => null)
       }
       await drainQueue().catch(() => null)
     }
@@ -212,29 +222,29 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
 
   async function wrapUpInner(id: string, opt: { idle?: boolean; by?: string }): Promise<void> {
     const m = (await store.getMeeting(id))!
-    if (opt.by) await post(m, 'system', `${opt.by}：散會，請主持人整理結論。`, undefined, 'system')
-    if (opt.idle) await post(m, 'system', '會議室超過 30 分鐘沒有人在場，自動散會，主持人整理結論。', undefined, 'system')
+    if (opt.by) await post(m, 'system', t('endBy', { s: opt.by }), undefined, 'system')
+    if (opt.idle) await post(m, 'system', t('endIdle'), undefined, 'system')
     const members = [...new Set([m.host, ...m.attendees])].filter(isAgent)
     const msgs = await store.listMeetingMessages(id)
     const ctx = ((m.context as { lines?: string[] } | null)?.lines ?? [])
-    const system = wrapPrompt({ project: core.project.name, hostName: nameOf(m.host), kind: m.kind, topic: m.topic, members: members.map((a) => ({ id: a, name: nameOf(a) })), ownerTypes: core.project.ownerTypes, context: m.kind === 'discussion' ? ctx : undefined })
-    const hist = transcript(msgs) || '（沒有人發言）'
+    const system = wrapPrompt({ project: core.project.name, hostName: nameOf(m.host), kind: m.kind, topic: m.topic, members: members.map((a) => ({ id: a, name: nameOf(a) })), ownerTypes: core.project.ownerTypes, context: m.kind === 'discussion' ? ctx : undefined, locale })
+    const hist = transcript(msgs) || t('noSpeech')
     let w = parseWrapUp((await ai(m, m.host, 'team:meeting:wrapup', system, hist, 900)) ?? '', members, core.project.ownerTypes)
     let blocked = ''
     if (w && o.checker) {
       const texts = (x: WrapUp) => [x.decision, ...x.items.map((i) => `${i.title} ${i.detail}`), x.pending].join('\n')
       let q = await o.checker.check({ text: texts(w), kind: 'pm_plan', agentId: m.host })
       if (!q.ok) {
-        const w2 = parseWrapUp((await ai(m, m.host, 'team:meeting:wrapup', `${system}\n上一版沒過檢查，改掉這些問題：${q.problems.join('；')}`, hist, 900)) ?? '', members, core.project.ownerTypes)
+        const w2 = parseWrapUp((await ai(m, m.host, 'team:meeting:wrapup', `${system}${t('recheck', { s: q.problems.join(t('problemSep')) })}`, hist, 900)) ?? '', members, core.project.ownerTypes)
         if (w2) { w = w2; q = await o.checker.check({ text: texts(w2), kind: 'pm_plan', agentId: m.host }) }
-        if (!q.ok) blocked = '結論沒過品質檢查，請再討論一次'
+        if (!q.ok) blocked = t('checkBlocked')
       }
     }
-    if (!w) { w = { decision: '主持人沒能整理出結論（AI 沒回或額度用完）。', items: [], pending: '整場的討論還沒有結論', ideas: [] }; blocked = blocked || '沒有結論' }
+    if (!w) { w = { decision: t('noWrap'), items: [], pending: t('noWrapPending'), ideas: [] }; blocked = blocked || t('noConclusion') }
     const draft = m.kind === 'discussion' && !!opt.idle
     const done = blocked || draft ? [] : await dispatchItems(m, w)
     if (!blocked && !draft && m.kind === 'ideation' && w.ideas.length && o.onIdeas) await o.onIdeas(w.ideas, m).catch(() => undefined)
-    const text = draft ? draftText(w, nameOf) : wrapUpText(w, done, nameOf, { idle: opt.idle, blocked })
+    const text = draft ? draftText(w, nameOf, locale) : wrapUpText(w, done, nameOf, { idle: opt.idle, blocked, locale })
     const agenda = (m.agenda as AgendaItem[]).map((a) => ({ ...a, status: 'skipped' as const, result: w!.decision.slice(0, 200) }))
     await store.updateMeeting(id, { status: 'closed', closed_reason: opt.idle ? 'idle' : 'end', closed_at: iso(), outcome: w.decision.slice(0, 200), agenda, typing: [] })
     await post(m, 'summary', text, {
@@ -254,18 +264,18 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   /** 老闆回 PM 對話「照這個做」（或改過的 items）：把那場討論會議的草案派出去。只有發起人或決定人；派過一次就不能再派 */
   async function confirmDraft(meetingId: string, by: string, items?: { to: string; title: string; detail?: string; due_days?: number }[]): Promise<{ ok: boolean; message: string; results?: { to: string; title: string; result: string }[] }> {
     const m = await store.getMeeting(meetingId)
-    if (!m || m.kind !== 'discussion') return { ok: false, message: '找不到那場討論會議' }
-    if (!isDecider(deciders, by) && m.opened_by !== by) return { ok: false, message: '只有發起人或決定人可以確認' }
+    if (!m || m.kind !== 'discussion') return { ok: false, message: t('noDiscussion') }
+    if (!isDecider(deciders, by) && m.opened_by !== by) return { ok: false, message: t('onlyOpener') }
     const sum = await summaryOf(meetingId)
     const d = (sum?.meta as { draft?: Draft } | null)?.draft
-    if (!sum || !d) return { ok: false, message: '那場會議沒有待確認的草案（可能已經在會議裡派過了）' }
-    if (d.confirmed_at || d.dropped_at) return { ok: false, message: d.dropped_at ? '這份草案已經放棄了' : '這份草案已經派過了' }
+    if (!sum || !d) return { ok: false, message: t('noDraft') }
+    if (d.confirmed_at || d.dropped_at) return { ok: false, message: d.dropped_at ? t('draftDropped') : t('draftDone') }
     await store.updateMeetingMessage(sum.id, { meta: toJson({ ...(sum.meta as Record<string, unknown>), draft: { ...d, confirmed_at: iso(), confirmed_by: by } }) })
     const list: WrapItem[] = items?.length
       ? items.filter((x) => isAgent(String(x.to)) && String(x.title ?? '').trim()).slice(0, 5).map((x) => ({ to: String(x.to), title: String(x.title).slice(0, 120), detail: String(x.detail ?? '').slice(0, 400), dueHours: dueHoursOf(x.due_days), ownerType: sensitiveTextType(`${x.title} ${x.detail ?? ''}`) }))
       : d.items.filter((x) => isAgent(x.to))
     const done = await dispatchItems(m, { decision: d.decision, items: list, pending: d.pending, ideas: [] })
-    return { ok: true, message: done.length ? '已派出' : '沒有待辦可以派', results: done.map((x) => ({ to: x.item.to, title: x.item.title, result: x.result })) }
+    return { ok: true, message: done.length ? t('dispatched') : t('nothingToDispatch'),results: done.map((x) => ({ to: x.item.to, title: x.item.title, result: x.result })) }
   }
 
   /** 老闆說那份草案不用了：待辦不派、從「還沒回」清單拿掉 */
@@ -296,7 +306,7 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
     const host = p.host && isAgent(p.host) ? p.host : isAgent(o.discussionHost ?? 'pm') ? (o.discussionHost ?? 'pm') : 'coo'
     const staff = [...new Set(p.staff.filter((a) => a !== host && isAgent(a)))].slice(0, 6)
     const lines = (p.lines ?? []).map((l) => l.replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean).slice(-10)
-    let topic = p.topic.trim().slice(0, 120) || '討論'
+    let topic = p.topic.trim().slice(0, 120) || t('discussTopic')
     let fromMeeting: string | null = null
     if (p.fromMeeting) {
       const prev = await store.getMeeting(p.fromMeeting)
@@ -305,22 +315,23 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
         if (!p.topic.trim()) topic = prev.topic
         const pm = await store.listMeetingMessages(prev.id)
         const summary = [...pm].reverse().find((x) => x.kind === 'summary')?.text ?? ''
-        const tail = pm.filter((x) => x.kind === 'say').slice(-6).map((x) => `${isAgent(x.speaker) ? nameOf(x.speaker) : x.speaker}：${x.text.slice(0, 160)}`)
-        lines.unshift(`上一場（${prev.topic}）的總結：${summary.slice(0, 500)}`, ...tail)
+        const tail = pm.filter((x) => x.kind === 'say').slice(-6).map((x) => `${isAgent(x.speaker) ? nameOf(x.speaker) : x.speaker}${sep}${x.text.slice(0, 160)}`)
+        lines.unshift(t('prevSummary', { topic: prev.topic, s: summary.slice(0, 500) }), ...tail)
         for (const a of prev.attendees) if (a !== host && !staff.includes(a) && isAgent(a) && staff.length < 6) staff.push(a)
       }
     }
     const attendees = [host, ...staff]
     const item: AgendaItem = { decision_id: 'discussion', title: topic, why: lines.slice(-3).join(' ').slice(0, 300), effect: '', scope: '', type: 'discussion', staff: attendees, status: 'discussing', result: null, record: null }
     const r = await store.openMeeting({ kind: 'discussion', opened_by: p.by, host, topic, attendees, agenda: [item], pm_command_id: p.pmCommandId ?? null, context: toJson({ lines, from_meeting: fromMeeting }), participants: { [p.by]: iso() } })
-    if (!r.meeting) return { ok: false, busy: true, message: ROOMS_BUSY_TEXT }
+    if (!r.meeting) return { ok: false, busy: true, message: ROOMS_BUSY }
     const m = r.meeting
     await store.updateMeeting(m.id, { last_human_at: iso() })
-    await post(m, 'system', `${p.by} 開了討論會議：${topic}。主持：${nameOf(host)}；出席：${staff.map(nameOf).join('、') || '無'}。直接說你的想法；說「給結論」或「散會」，主持人就整理結論、把待辦派給負責的同事。`, undefined, 'system')
-    if (lines.length) await post(m, 'system', `背景（${fromMeeting ? '上一場會議與 PM 對話' : 'PM 對話'}）：\n${lines.slice(-8).join('\n')}`, undefined, 'system')
+    await post(m, 'system', t('openDiscussion', { by: p.by, topic, host: nameOf(host), staff: staff.map(nameOf).join(listSep) || t('none') }), undefined, 'system')
+    if (lines.length) await post(m, 'system', t('background', { prev: !!fromMeeting, s: lines.slice(-8).join('\n') }), undefined, 'system')
     // 主持人開場、點名一位先說；之後只回真人，不自己一直討論
-    await speak(m, host, `你是主持人。開場一句說明要討論什麼${staff.length ? `，點名${nameOf(staff[0])}先說看法` : ''}。`, `今天討論「${topic}」。${staff.length ? `請${nameOf(staff[0])}先說看法。` : '請直接說你的想法。'}`)
-    if (staff.length) await speak(m, staff[0], '主持人點你先說，講你的看法與理由。', `我先看一下相關資料，等一下補充。`)
+    const first = staff.length ? nameOf(staff[0]) : ''
+    await speak(m, host, t('hostOpen', { first }), t('hostOpenFallback', { topic, first }))
+    if (staff.length) await speak(m, staff[0], t('firstSpeak'), t('firstSpeakFallback'))
     return { ok: true, id: m.id, topic, attendees }
   }
 
@@ -330,27 +341,27 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   async function say(id: string, by: string, text: string): Promise<MeetingMessageRow[]> {
     const m = await load(id)
     if (m.kind === 'decisions') {
-      if (!o.decisions) throw new Error('沒有接待確認會議')
+      if (!o.decisions) throw new Error(t('noDecisions'))
       return o.decisions.say(id, by, text)
     }
-    if (m.status !== 'open' || m.outcome) throw new Error('會議已經結束')
-    const t = String(text ?? '').trim()
-    if (!t) throw new Error('沒有內容')
+    if (m.status !== 'open' || m.outcome) throw new Error(t('ended'))
+    const txt = String(text ?? '').trim()
+    if (!txt) throw new Error(t('empty'))
     const before = (await store.listMeetingMessages(id)).at(-1)?.id ?? 0
-    await post(m, 'say', t.slice(0, 2000), undefined, by)
+    await post(m, 'say', txt.slice(0, 2000), undefined, by)
     await store.updateMeeting(id, { participants: { ...(m.participants ?? {}), [by]: iso() }, last_human_at: iso() })
-    const intent = parseDecisionIntent(t)
+    const intent = parseDecisionIntent(txt)
     if (intent.kind === 'end' || intent.kind === 'conclude') {
       // 散會＝派任務、送待確認：只有決定人（或主持人）說的才算
       if (isDecider(deciders, by) || by === m.host) {
         await wrapUp(id, { by })
         return store.listMeetingMessages(id, before)
       }
-      await post(m, 'say', '散會與整理結論要由決定人說。有想法可以繼續講，我會記下來。', { reply_to: by })
+      await post(m, 'say', t('endNeedsDecider'), { reply_to: by })
       return store.listMeetingMessages(id, before)
     }
-    const who = addressed(m, t)
-    await speak(await load(id), who, `回答真人剛剛說的（${by}：${t.slice(0, 200)}）。`, `收到，記下來了。關於「${m.topic}」還有其他想法嗎？`, { reply_to: by })
+    const who = addressed(m, txt)
+    await speak(await load(id), who, t('answerHuman', { by, s: txt.slice(0, 200) }), t('replyFallbackIdeas', { s: m.topic }), { reply_to: by })
     return store.listMeetingMessages(id, before)
   }
 
@@ -390,33 +401,35 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
   async function lastStandupTodos(): Promise<string> {
     const since = new Date(now().getTime() - 4 * 86_400_000).toISOString()
     const rows = (await store.listTasks({ type: 'meeting_action', limit: 50 })).filter((t) => t.created_at >= since && (t.payload as { meeting_kind?: string } | null)?.meeting_kind === 'standup').slice(0, 12)
-    if (!rows.length) return '上次站會沒有待辦。'
-    const zh = (s: string) => (s === 'done' ? '做完了' : s === 'cancelled' ? '取消' : s === 'blocked' ? '卡住' : '還沒做完')
-    return `上次站會的待辦：\n${rows.map((r) => `・${nameOf(r.assignee)}：${r.title.replace(/^每日站會決議：/, '')}（${zh(r.status)}${r.status !== 'done' && r.due_at && +new Date(r.due_at) < now().getTime() ? '、已逾期' : ''}）`).join('\n')}`
+    if (!rows.length) return t('noStandupTodos')
+    const st = (s: string) => (s === 'done' ? t('st_done') : s === 'cancelled' ? t('st_cancelled') : s === 'blocked' ? t('st_blocked') : t('st_open'))
+    const prefix = new RegExp(`^(${[tr(M, 'zh-TW')('actionTitle', { label: meetingLabel('standup', 'zh-TW')!, title: '' }), tr(M, 'en')('actionTitle', { label: meetingLabel('standup', 'en')!, title: '' })].map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`)
+    return t('standupTodos', { s: rows.map((r) => t('wrapItem', { who: nameOf(r.assignee), title: r.title.replace(prefix, ''), result: `${st(r.status)}${r.status !== 'done' && r.due_at && +new Date(r.due_at) < now().getTime() ? t('overdue') : ''}` })).join('\n') })
   }
 
   /** 開一場團隊會議並照輪次跑完；兩間會議室都在用就排隊 */
-  async function openTeam(t: TeamMeetingInput): Promise<{ status: 'done' | 'queued' | 'failed'; meetingId: string | null; decision?: string; items?: { to: string; title: string; result: string }[]; reason?: string }> {
-    if (!isTeamKind(t.kind)) return { status: 'failed', meetingId: null, reason: `不認得的會議種類：${t.kind}` }
-    const host = t.host && isAgent(t.host) ? t.host : teamHost(t.kind)
-    const members = [...new Set(t.members.filter((a) => a !== host && isAgent(a)))]
-    const topic = (t.topic ?? MEETING_LABEL[t.kind]).slice(0, 120)
-    const r = await store.openMeeting({ kind: t.kind, opened_by: host, host, topic, attendees: [host, ...members], agenda: [{ decision_id: t.kind, title: topic, why: '', effect: '', scope: '', type: t.kind, staff: [host, ...members], status: 'discussing', result: null, record: null }] })
+  async function openTeam(tm: TeamMeetingInput): Promise<{ status: 'done' | 'queued' | 'failed'; meetingId: string | null; decision?: string; items?: { to: string; title: string; result: string }[]; reason?: string }> {
+    if (!isTeamKind(tm.kind)) return { status: 'failed', meetingId: null, reason: t('unknownKind', { s: tm.kind }) }
+    const host = tm.host && isAgent(tm.host) ? tm.host : teamHost(tm.kind)
+    const members = [...new Set(tm.members.filter((a) => a !== host && isAgent(a)))]
+    const label = labelOf(tm.kind)!
+    const topic = (tm.topic ?? label).slice(0, 120)
+    const r = await store.openMeeting({ kind: tm.kind, opened_by: host, host, topic, attendees: [host, ...members], agenda: [{ decision_id: tm.kind, title: topic, why: '', effect: '', scope: '', type: tm.kind, staff: [host, ...members], status: 'discussing', result: null, record: null }] })
     if (!r.meeting) {
-      await store.enqueueMeeting({ kind: t.kind, input: toJson({ ...t }) })
-      return { status: 'queued', meetingId: null, reason: '兩間會議室都在用，排隊中（緊急會議優先）' }
+      await store.enqueueMeeting({ kind: tm.kind, input: toJson({ ...tm }) })
+      return { status: 'queued', meetingId: null, reason: t('queued') }
     }
     const m = r.meeting
     try {
-      await post(m, 'system', `${MEETING_LABEL[t.kind]}開始：${topic}。主持：${nameOf(host)}；出席：${members.map(nameOf).join('、') || '無'}。決定人可以隨時插話。`, undefined, 'system')
-      const opening = t.kind === 'standup' ? `你是主持人。開場：先逐一檢查上次站會的待辦做完沒（沒做完的點名問卡在哪），再請大家報告。\n${await lastStandupTodos()}`
-        : t.kind === 'ideation' ? '你是主持人。開場一句：今天帶數據提點子，等一下互相挑戰、投票。' : '你是主持人。開場一句：說明發生什麼事，請大家先各自查原因，再決定怎麼處理。'
-      await speak(m, host, `${opening}\n你的數據：\n${t.packs?.[host] ?? '（沒有）'}`, `${MEETING_LABEL[t.kind]}開始，請大家照順序說。`)
-      for (const st of t.stages ?? DEFAULT_STAGES[t.kind]) {
+      await post(m, 'system', t('teamStart', { label, topic, host: nameOf(host), staff: members.map(nameOf).join(listSep) || t('none') }), undefined, 'system')
+      const opening = tm.kind === 'standup' ? t('openStandup', { s: await lastStandupTodos() })
+        : tm.kind === 'ideation' ? t('openIdeation') : t('openEmergency')
+      await speak(m, host, `${opening}\n${t('yourData', { s: tm.packs?.[host] ?? t('noData') })}`, t('teamStartFallback', { s: label }))
+      for (const st of tm.stages ?? defaultStages(locale)[tm.kind]) {
         for (const a of members) {
           const cur = await store.getMeeting(m.id)
           if (!cur || cur.status !== 'open' || cur.outcome) break // 決定人說散會了
-          await speak(cur, a, `這一輪：${st}\n你的數據：\n${t.packs?.[a] ?? '（沒有）'}`, '我這邊沒有新的進度。')
+          await speak(cur, a, `${t('round', { s: st })}\n${t('yourData', { s: tm.packs?.[a] ?? t('noData') })}`, t('noProgress'))
         }
       }
       await wrapUp(m.id)
@@ -427,8 +440,8 @@ export function createMeetingRooms(o: MeetingRoomsOptions) {
     } catch (e) {
       const cur = await store.getMeeting(m.id)
       if (cur?.status === 'open') {
-        await store.updateMeeting(m.id, { status: 'closed', closed_reason: 'end', closed_at: iso(), outcome: '失敗', typing: [] })
-        await post(m, 'summary', `會議開到一半失敗：${(e as Error).message.slice(0, 120)}`, undefined, 'system')
+        await store.updateMeeting(m.id, { status: 'closed', closed_reason: 'end', closed_at: iso(), outcome: t('failedOutcome'), typing: [] })
+        await post(m, 'summary', t('teamFailed', { s: (e as Error).message.slice(0, 120) }), undefined, 'system')
       }
       return { status: 'failed', meetingId: m.id, reason: (e as Error).message }
     }

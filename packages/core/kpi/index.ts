@@ -14,6 +14,8 @@ import { INBOX_TOOLS } from '../agentCore/inbox'
 import type { AgentRole } from '../agentCore/types'
 import type { Store } from '../store/types'
 import { mondayIn, zonedToUtc } from '../time'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type KpiUnit = 'pct' | 'count' | 'hours' | 'days'
 export type KpiDirection = 'higher' | 'lower' | 'zero' | 'cap' | 'growth'
@@ -37,6 +39,8 @@ export interface KpiDef {
 
 export type KpiStatus = 'beat_stretch' | 'met' | 'below' | 'no_data'
 export const STATUS_LABEL: Record<KpiStatus, string> = { beat_stretch: '超越衝刺', met: '達標', below: '未達標', no_data: '沒有資料' }
+export const STATUS_LABEL_EN: Record<KpiStatus, string> = { beat_stretch: 'beat stretch', met: 'met', below: 'below target', no_data: 'no data' }
+export const statusLabel = (s: KpiStatus, locale: Locale = 'zh-TW') => (locale === 'en' ? STATUS_LABEL_EN : STATUS_LABEL)[s]
 
 const r1 = (n: number) => Math.round(n * 10) / 10
 
@@ -65,8 +69,9 @@ export function statusOf(def: Pick<KpiDef, 'direction'>, actual: number | null, 
 const roundFor = (def: Pick<KpiDef, 'unit'>, n: number) => (def.unit === 'count' ? Math.round(n) : r1(n))
 
 /** 連兩週達標後下週的目標；回 null＝不動（zero／cap 不調、到天花板地板停、永遠不自動調降） */
-export function ratchet(def: Pick<KpiDef, 'direction' | 'unit' | 'ceiling' | 'floor'>, target: number, stretch: number, last2: [number, number]): { target: number; stretch: number; reason: string } | null {
+export function ratchet(def: Pick<KpiDef, 'direction' | 'unit' | 'ceiling' | 'floor'>, target: number, stretch: number, last2: [number, number], locale: Locale = 'zh-TW'): { target: number; stretch: number; reason: string } | null {
   const [a, b] = last2
+  const t = tr(M, locale)
   if (!meets(def.direction, a, target) || !meets(def.direction, b, target)) return null
   if (def.direction === 'higher') {
     const ceil = def.ceiling ?? Infinity
@@ -74,19 +79,19 @@ export function ratchet(def: Pick<KpiDef, 'direction' | 'unit' | 'ceiling' | 'fl
     const next = roundFor(def, Math.min(ceil, Math.max(target * 1.1, Math.min(a, b), target + (def.unit === 'count' ? 1 : 0))))
     if (next <= target) return null
     const ns = roundFor(def, Math.min(ceil, Math.max(stretch, Number.isFinite(ceil) ? next + (ceil - next) / 2 : next * 1.2)))
-    return { target: next, stretch: Math.max(next, ns), reason: `連兩週達標（${a}、${b}），目標 ${target}→${next}` }
+    return { target: next, stretch: Math.max(next, ns), reason: t('ratchet', { a, b, target, next }) }
   }
   if (def.direction === 'lower') {
     const floor = def.floor ?? 0
     if (target <= floor) return null
     const next = roundFor(def, Math.max(floor, Math.min(target * 0.9, Math.max(a, b))))
     if (next >= target) return null
-    return { target: next, stretch: Math.min(next, roundFor(def, Math.max(floor, Math.min(stretch, next * 0.8)))), reason: `連兩週達標（${a}、${b}），目標 ${target}→${next}` }
+    return { target: next, stretch: Math.min(next, roundFor(def, Math.max(floor, Math.min(stretch, next * 0.8)))), reason: t('ratchet', { a, b, target, next }) }
   }
   if (def.direction === 'growth') {
     const next = r1(Math.min(50, Math.max(target + 2, Math.min(a, b))))
     if (next <= target) return null
-    return { target: next, stretch: r1(Math.max(stretch, next + 10)), reason: `連兩週成長達標，目標 ${target}%→${next}%` }
+    return { target: next, stretch: r1(Math.max(stretch, next + 10)), reason: t('ratchetGrowth', { a, b, target, next }) }
   }
   return null
 }
@@ -142,6 +147,20 @@ export const CORE_KPIS: KpiDef[] = [
   },
 ]
 
+/** 核心 KPI 的英文名稱、部門、算法說明（key 與算法不變） */
+const CORE_KPI_EN: Record<string, Pick<KpiDef, 'department' | 'label' | 'how'>> = {
+  task_on_time: { department: 'Leadership', label: 'On-time task rate', how: 'Share of tasks finished this week that were done before their due time (excluding system adhoc tasks)' },
+  tool_turnaround: { department: 'Engineering', label: 'Average hours to build a tool', how: 'Average hours from open to close for tool-building tasks closed this week' },
+  ci_fix_open: { department: 'Engineering', label: 'Open test-fix tickets', how: 'Number of ci_fix tickets still open at the end of the week (target 0; stretch = how many weeks in a row at 0)' },
+  pm_horizon: { department: 'Product', label: 'Next 4 periods planned', how: 'How many periods of plans the dev line and ops line each have saved (4 each is full)' },
+  action_success: { department: 'Audit', label: 'Agent action success rate', how: 'Share of actions agents ran this week that did not fail and were not undone' },
+}
+
+/** 照語言取核心 KPI */
+export function coreKpis(locale: Locale = 'zh-TW'): KpiDef[] {
+  return locale === 'en' ? CORE_KPIS.map((d) => ({ ...d, ...(CORE_KPI_EN[d.key] ?? {}) })) : CORE_KPIS
+}
+
 // ───────────────────────────── 週與月 ─────────────────────────────
 
 export function weekWindow(tz: string, ms: number): KpiWindow {
@@ -155,6 +174,8 @@ export interface KpiWeekRow { key: string; week: string; actual: number | null; 
 
 export type Grade = 'S' | 'A' | 'B' | 'C' | 'D'
 export const GRADE_DESC: Record<Grade, string> = { S: '遠超目標', A: '超過目標', B: '達到目標', C: '還差一點', D: '明顯落後' }
+export const GRADE_DESC_EN: Record<Grade, string> = { S: 'far above target', A: 'above target', B: 'on target', C: 'a little short', D: 'clearly behind' }
+export const gradeDesc = (g: Grade, locale: Locale = 'zh-TW') => (locale === 'en' ? GRADE_DESC_EN : GRADE_DESC)[g]
 export function gradeOf(total: number): Grade {
   if (total >= 120) return 'S'
   if (total >= 100) return 'A'
@@ -169,7 +190,9 @@ export function createTeamPerformance(o: { core: AgentCore; kpis?: KpiDef[]; now
   const core = o.core
   const store = core.store
   const tz = core.project.timezone
-  const defs = o.kpis ?? CORE_KPIS
+  const lang = core.project.locale
+  const t = tr(M, lang)
+  const defs = o.kpis ?? coreKpis(lang)
   const now = o.now ?? (() => new Date())
   const get = async <T>(key: string): Promise<T | null> => ((await store.getSetting('kpi', key))?.value as unknown as T) ?? null
   const set = (key: string, v: unknown) => store.setSetting('kpi', key, toJson(v), 'kpi')
@@ -186,7 +209,7 @@ export function createTeamPerformance(o: { core: AgentCore; kpis?: KpiDef[]; now
     for (const def of defs) {
       const { target, stretch } = await currentTarget(def)
       let r: { actual: number | null; sample: number; note?: string }
-      try { r = await def.compute(store, w) } catch (e) { r = { actual: null, sample: 0, note: `算不出來：${(e as Error).message}` } }
+      try { r = await def.compute(store, w) } catch (e) { r = { actual: null, sample: 0, note: t('computeFailed', { msg: (e as Error).message }) } }
       const prev = await get<KpiWeekRow>(`week:${prevW.monday}:${def.key}`)
       const streak = def.direction === 'zero' && r.actual != null && r.actual <= 0 ? (prev?.actual === 0 ? (prev.streak ?? 1) + 1 : 1) : 0
       const status = statusOf(def, r.actual, target, stretch, streak)
@@ -195,7 +218,7 @@ export function createTeamPerformance(o: { core: AgentCore; kpis?: KpiDef[]; now
       out.push(row)
       // 這週跟上週都達標 → 下週目標往上調（只升不降）
       if (prev && prev.actual != null && r.actual != null) {
-        const nx = ratchet(def, target, stretch, [prev.actual, r.actual])
+        const nx = ratchet(def, target, stretch, [prev.actual, r.actual], lang)
         if (nx) await set(`target:${def.key}`, { target: nx.target, stretch: nx.stretch, reason: nx.reason, at: now().toISOString() })
       }
     }
@@ -214,17 +237,17 @@ export function createTeamPerformance(o: { core: AgentCore; kpis?: KpiDef[]; now
       const mine = defs.filter((d) => d.agents.includes(role.id))
       const items: PlanItem[] = []
       for (const d of mine.slice(0, 3)) {
-        const t = await currentTarget(d)
-        items.push({ title: `${d.label}守住目標 ${t.target}`, kpi_key: d.key, done_criterion: `${d.label}${d.direction === 'higher' ? '≥' : '≤'} ${t.target}`, kind: 'keep', status: 'open' })
+        const cur = await currentTarget(d)
+        items.push({ title: t('keepTitle', { label: d.label, target: cur.target }), kpi_key: d.key, done_criterion: `${d.label}${d.direction === 'higher' ? '≥' : '≤'} ${cur.target}`, kind: 'keep', status: 'open' })
       }
-      for (const duty of role.duties.slice(0, Math.max(0, 3 - items.length))) items.push({ title: duty.slice(0, 60), kpi_key: null, done_criterion: '這週有做這件事的紀錄', kind: 'keep', status: 'open' })
+      for (const duty of role.duties.slice(0, Math.max(0, 3 - items.length))) items.push({ title: duty.slice(0, 60), kpi_key: null, done_criterion: t('dutyDone'), kind: 'keep', status: 'open' })
       const st = mine[0]
       items.push(st
-        ? { title: `${st.label}衝到 ${(await currentTarget(st)).stretch}`, kpi_key: st.key, done_criterion: `${st.label}達到衝刺目標`, kind: 'stretch', status: 'open' }
-        : { title: `找一件「${role.duties[0]?.slice(0, 30) ?? '自己的工作'}」可以做得更好的地方並試一次`, kpi_key: null, done_criterion: '這週有一筆新做法的紀錄', kind: 'stretch', status: 'open' })
+        ? { title: t('stretchTitle', { label: st.label, n: (await currentTarget(st)).stretch }), kpi_key: st.key, done_criterion: t('stretchDone', { label: st.label }), kind: 'stretch', status: 'open' }
+        : { title: t('improveTitle', { duty: role.duties[0]?.slice(0, 30) ?? t('ownWork') }), kpi_key: null, done_criterion: t('improveDone'), kind: 'stretch', status: 'open' })
       plans[role.id] = items.slice(0, 5)
       await set(`plan:${w.monday}:${role.id}`, plans[role.id])
-      if (core.getRole(role.id)) await core.createTask({ createdBy: 'coo', assignee: role.id, type: 'weekly_plan', title: `本週計劃（${w.monday}）`, payload: { items: plans[role.id] }, start: true, dueHours: 24 * 5 })
+      if (core.getRole(role.id)) await core.createTask({ createdBy: 'coo', assignee: role.id, type: 'weekly_plan', title: t('planTitle', { monday: w.monday }), payload: { items: plans[role.id] }, start: true, dueHours: 24 * 5 })
     }
     return plans
   }
@@ -243,11 +266,11 @@ export function createTeamPerformance(o: { core: AgentCore; kpis?: KpiDef[]; now
           const row = await get<KpiWeekRow>(`week:${w.monday}:${it.kpi_key}`)
           const ok = it.kind === 'stretch' ? row?.status === 'beat_stretch' : row?.status === 'met' || row?.status === 'beat_stretch'
           it.status = ok ? 'done' : row?.status === 'no_data' ? 'partial' : 'missed'
-          it.note = row ? `${STATUS_LABEL[row.status]}（${row.actual ?? '—'}）` : '這週還沒算'
+          it.note = row ? t('rowNote', { status: statusLabel(row.status, lang), actual: String(row.actual ?? '—') }) : t('notYet')
         } else {
           const did = acts.some((a) => tools.has(a.action) || a.action.startsWith('dev_'))
           it.status = did ? 'done' : 'missed'
-          it.note = did ? '這週有工作紀錄' : '這週沒有工作紀錄'
+          it.note = did ? t('didWork') : t('noWork')
         }
       }
       out[role.id] = plan

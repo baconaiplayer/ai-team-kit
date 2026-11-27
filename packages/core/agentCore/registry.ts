@@ -2,39 +2,44 @@
  * 職位說明書與動作 handler 的登記處（每個 createAgentCore 一份，不是全域，測試互不干擾）。
  */
 import type { ActionHandler, ActionLevel, AgentRole } from './types'
+import { getLocale, tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 const LEVELS = new Set<ActionLevel>(['L0', 'L1', 'L2', 'L3'])
 
 /** 動作名一律小寫英數與底線：紅線、等級、授權分類都用名字精確比對，大小寫或空白不同就會被當成另一個動作 */
 export const ACTION_NAME = /^[a-z][a-z0-9_]*$/
 
-export function assertActionName(name: string, where: string): void {
-  if (typeof name !== 'string' || !ACTION_NAME.test(name)) throw new Error(`${where}：動作名只能小寫英數與底線（${JSON.stringify(name)}）`)
+export function assertActionName(name: string, where: string, locale: Locale = getLocale()): void {
+  if (typeof name !== 'string' || !ACTION_NAME.test(name)) throw new Error(tr(M, locale)('badActionName', { where, name: JSON.stringify(name) }))
 }
 
-export function validateRole(role: AgentRole): AgentRole {
-  if (!/^[a-z][a-z0-9_]*$/.test(role.id)) throw new Error(`agent id 只能小寫英數與底線：${role.id}`)
-  if (role.id === 'owner' || role.id === 'system') throw new Error(`agent id 不能叫 ${role.id}`)
-  if (!role.flagKey) throw new Error(`agent ${role.id} 缺 flagKey`)
+export function validateRole(role: AgentRole, locale: Locale = getLocale()): AgentRole {
+  const t = tr(M, locale)
+  if (!/^[a-z][a-z0-9_]*$/.test(role.id)) throw new Error(t('badAgentId', { id: role.id }))
+  if (role.id === 'owner' || role.id === 'system') throw new Error(t('reservedAgentId', { id: role.id }))
+  if (!role.flagKey) throw new Error(t('noFlagKey', { id: role.id }))
   for (const [name, level] of Object.entries(role.tools)) {
-    assertActionName(name, `agent ${role.id} 的工具`)
-    if (!LEVELS.has(level)) throw new Error(`agent ${role.id} 的工具 ${name} 等級不對：${level}`)
+    assertActionName(name, t('whereTools', { id: role.id }), locale)
+    if (!LEVELS.has(level)) throw new Error(t('badLevel', { id: role.id, name, level }))
   }
-  for (const name of role.redLines ?? []) assertActionName(name, `agent ${role.id} 的紅線`)
+  for (const name of role.redLines ?? []) assertActionName(name, t('whereRedLines', { id: role.id }), locale)
   for (const [name, cap] of Object.entries(role.dailyCaps)) {
-    assertActionName(name, `agent ${role.id} 的每日上限`)
-    if (!Number.isInteger(cap) || cap < 0) throw new Error(`agent ${role.id} 的每日上限 ${name} 要是非負整數`)
+    assertActionName(name, t('whereCaps', { id: role.id }), locale)
+    if (!Number.isInteger(cap) || cap < 0) throw new Error(t('badCap', { id: role.id, name }))
   }
-  if (!Number.isFinite(role.budgetMonth) || role.budgetMonth < 0) throw new Error(`agent ${role.id} 的 budgetMonth 要是非負數`)
+  if (!Number.isFinite(role.budgetMonth) || role.budgetMonth < 0) throw new Error(t('badBudget', { id: role.id }))
   return role
 }
 
 export class Registry {
   private roles = new Map<string, AgentRole>()
   private actions = new Map<string, ActionHandler<any, any>>()
+  /** 錯誤訊息用的語言（createAgentCore 會設成專案語言） */
+  locale: Locale = getLocale()
 
   defineRole(role: AgentRole): AgentRole {
-    validateRole(role)
+    validateRole(role, this.locale)
     this.roles.set(role.id, role)
     return role
   }
@@ -48,9 +53,9 @@ export class Registry {
     this.roles.delete(id)
   }
   registerAction<I = unknown, R = unknown>(name: string, handler: ActionHandler<I, R>): void {
-    assertActionName(name, 'registerAction')
-    if (typeof handler?.run !== 'function') throw new Error(`registerAction(${name})：要有 run`)
-    if (handler.ownerType !== undefined && handler.ownerType !== null && typeof handler.ownerType !== 'string') throw new Error(`registerAction(${name})：ownerType 要是授權種類或 null`)
+    assertActionName(name, 'registerAction', this.locale)
+    if (typeof handler?.run !== 'function') throw new Error(tr(M, this.locale)('needRun', { name }))
+    if (handler.ownerType !== undefined && handler.ownerType !== null && typeof handler.ownerType !== 'string') throw new Error(tr(M, this.locale)('badOwnerType', { name }))
     this.actions.set(name, handler)
   }
   getAction(name: string): ActionHandler<any, any> | undefined {

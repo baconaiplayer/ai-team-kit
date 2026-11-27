@@ -1,0 +1,69 @@
+# Automated tests + report to the AI team (push to dev, push to main, nightly check, manual).
+# Needs two secrets: CRON_SECRET (same as the backend), AITEAM_API_BASE (backend URL). Without them it only tests, no report.
+# While the project lives only on the work machine (not on GitHub yet), a local schedule runs the same commands and still calls ci-report.
+name: Tests
+
+on:
+  push:
+    branches: [main, dev]
+  schedule:
+    - cron: '0 18 * * *'   # nightly check (UTC 18:00)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  report-start:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report start
+        if: ${{ env.API != '' }}
+        env:
+          API: ${{ secrets.AITEAM_API_BASE }}
+        run: |
+          curl -fsS -m 20 -X POST "$API/api/cron/ci-report" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" -H 'content-type: application/json' \
+            -d "{\"phase\":\"start\",\"run_id\":${{ github.run_id }},\"attempt\":${{ github.run_attempt }},\"branch\":\"${{ github.ref_name }}\",\"sha\":\"${{ github.sha }}\",\"event\":\"${{ github.event_name }}\",\"run_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" || true
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Unit tests (save failed test names for the report)
+        run: npx vitest run --reporter=default --reporter=json --outputFile=vitest.json
+      - name: Extract failed test names
+        if: failure()
+        run: node -e "const r=require('./vitest.json');const f=r.testResults.flatMap(t=>t.assertionResults.filter(a=>a.status==='failed').map(a=>a.fullName));require('fs').writeFileSync('failed.json',JSON.stringify(f.slice(0,50)))"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failed
+          path: failed.json
+
+  report-finish:
+    needs: [unit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: failed
+      - name: Report finish
+        env:
+          API: ${{ secrets.AITEAM_API_BASE }}
+        run: |
+          [ -n "$API" ] || exit 0
+          FAILED=$( [ -f failed.json ] && cat failed.json || echo '[]' )
+          curl -fsS -m 20 -X POST "$API/api/cron/ci-report" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" -H 'content-type: application/json' \
+            -d "{\"phase\":\"finish\",\"run_id\":${{ github.run_id }},\"branch\":\"${{ github.ref_name }}\",\"sha\":\"${{ github.sha }}\",\"event\":\"${{ github.event_name }}\",\"results\":{\"unit\":\"${{ needs.unit.result }}\"},\"failed_tests\":$FAILED}" || true

@@ -13,6 +13,8 @@
  */
 import type { OutputChecker, OutputCheckResult } from '../inbox/types'
 import { decisionMatch, type TeamDecision } from './decisions'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export interface OutputMeta {
   text: string
@@ -26,7 +28,8 @@ export interface OutputMeta {
 export type CheckFn = (o: OutputMeta) => Promise<string[]> | string[]
 
 /** 決定紀錄的 check 欄位 → 問題清單（純函式） */
-export function decisionProblems(decisions: TeamDecision[], o: OutputMeta): string[] {
+export function decisionProblems(decisions: TeamDecision[], o: OutputMeta, locale: Locale = 'zh-TW'): string[] {
+  const msg = tr(M, locale)
   const out: string[] = []
   const kind = (o.kind ?? '').toLowerCase()
   for (const d of decisions) {
@@ -35,22 +38,24 @@ export function decisionProblems(decisions: TeamDecision[], o: OutputMeta): stri
     // 指定了員工的規則只檢查那幾位；只寫 tag 或全員的一律檢查
     const agents = d.appliesTo.filter((x) => !x.startsWith('tag:') && !x.includes('/'))
     if (agents.length && decisionMatch(d, o.agentId) !== 'agent') continue
-    for (const w of d.check.forbid) if (w && o.text.includes(w)) out.push(`用了禁用詞「${w}」（決定 ${d.code}：${d.rule}）`)
+    for (const w of d.check.forbid) if (w && o.text.includes(w)) out.push(msg('forbidden', { w, code: d.code, rule: d.rule }))
     for (const r of d.check.regex) {
       let re: RegExp
       try { re = new RegExp(r) } catch { continue }
       const m = o.text.match(re)
-      if (m) out.push(`出現「${m[0]}」（決定 ${d.code}：${d.rule}）`)
+      if (m) out.push(msg('regexHit', { m: m[0], code: d.code, rule: d.rule }))
     }
   }
   return [...new Set(out)]
 }
 
-export function createOutputChecker(o: { decisions?: () => TeamDecision[] | Promise<TeamDecision[]> } = {}) {
+export function createOutputChecker(o: { decisions?: () => TeamDecision[] | Promise<TeamDecision[]>; /** 問題清單的語言（傳 project.locale；預設 zh-TW） */ locale?: Locale } = {}) {
+  const locale = o.locale ?? 'zh-TW'
+  const msg = tr(M, locale)
   const checks = new Map<string, CheckFn>()
   const checker: OutputChecker & { register(name: string, fn: CheckFn): void; unregister(name: string): void; names(): string[] } = {
     register(name, fn) {
-      if (!name.trim()) throw new Error('檢查器要有名字')
+      if (!name.trim()) throw new Error(msg('checkerNeedsName'))
       checks.set(name, fn)
     },
     unregister(name) {
@@ -60,15 +65,15 @@ export function createOutputChecker(o: { decisions?: () => TeamDecision[] | Prom
     async check(meta: OutputMeta): Promise<OutputCheckResult> {
       const problems: string[] = []
       try {
-        problems.push(...decisionProblems((await o.decisions?.()) ?? [], meta))
+        problems.push(...decisionProblems((await o.decisions?.()) ?? [], meta, locale))
       } catch (e) {
-        problems.push(`讀決定紀錄失敗：${(e as Error).message}`)
+        problems.push(msg('readDecisionsFailed', { e: (e as Error).message }))
       }
       for (const [name, fn] of checks) {
         try {
           problems.push(...((await fn(meta)) ?? []))
         } catch (e) {
-          problems.push(`檢查器「${name}」出錯：${(e as Error).message}`)
+          problems.push(msg('checkerFailed', { name, e: (e as Error).message }))
         }
       }
       return { ok: problems.length === 0, problems }

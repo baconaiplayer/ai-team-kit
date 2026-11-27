@@ -9,18 +9,24 @@
  *   兩間會議室（ROOMS）：待確認會議全站最多一場；AI 員工可以分身同時出席兩場；真人同一時間只算在一場（presentHere）。
  *   都在用：團隊會議排隊（緊急會議優先，queueOrder），討論會議回 ROOMS_BUSY_TEXT。
  */
+import { tr, type Locale } from '../i18n'
 import { presentDeciders } from '../owner/deciders'
+import { M } from './messages'
 
 export const ROOMS = [1, 2] as const
 export const ROOMS_BUSY_TEXT = '兩間會議室都在用。要排隊等其中一場結束，還是先暫停（散會）其中一場？'
+export const roomsBusyText = (locale: Locale = 'zh-TW') => tr(M, locale)('roomsBusy')
 export class RoomsBusyError extends Error {
-  constructor() { super(ROOMS_BUSY_TEXT) }
+  constructor(locale: Locale = 'zh-TW') { super(roomsBusyText(locale)) }
 }
 
 export type TeamKind = 'standup' | 'ideation' | 'emergency'
 export const TEAM_KINDS: TeamKind[] = ['standup', 'ideation', 'emergency']
 export const isTeamKind = (k: string): k is TeamKind => (TEAM_KINDS as string[]).includes(k)
 export const MEETING_LABEL: Record<string, string> = { decisions: '待確認會議', discussion: '討論會議', standup: '每日站會', ideation: '發想會', emergency: '緊急會議' }
+export const MEETING_LABEL_EN: Record<string, string> = { decisions: 'Approvals meeting', discussion: 'Discussion meeting', standup: 'Daily standup', ideation: 'Ideation meeting', emergency: 'Emergency meeting' }
+/** 會議種類的名稱（不認得的種類回 undefined） */
+export const meetingLabel = (kind: string, locale: Locale = 'zh-TW'): string | undefined => (locale === 'en' ? MEETING_LABEL_EN : MEETING_LABEL)[kind]
 
 /** 空的會議室（都在用回 null） */
 export function freeRoom(used: (number | null | undefined)[]): number | null {
@@ -53,17 +59,18 @@ export function dueHoursOf(days: unknown): number {
 
 /** PM 對話說「繼續討論剛剛那件」：抓上一場討論會議 */
 export function wantsContinue(text: string): boolean {
-  return /(繼續|接著|再)(討論|聊|開會).{0,6}(剛剛|剛才|上次|之前|那件|那個)|(剛剛|剛才|上次)那(件|個|場).{0,6}(繼續|再)(討論|聊)/.test(text)
+  if (/(繼續|接著|再)(討論|聊|開會).{0,6}(剛剛|剛才|上次|之前|那件|那個)|(剛剛|剛才|上次)那(件|個|場).{0,6}(繼續|再)(討論|聊)/.test(text)) return true
+  return /\b(continue|resume|keep|pick up)\b.{0,20}\b(the )?(last|previous|earlier|that|same)\b.{0,12}\b(discussion|meeting|topic|one|talk)\b|\b(continue|resume|keep) (discussing|talking about) (that|it|the last one)\b/i.test(text)
 }
 
 /** 待辦文字看起來屬於五種授權的哪一種（主持人沒標時的保險；拿不準回 null＝直接派） */
 export function sensitiveTextType(text: string): string | null {
   const t = String(text ?? '')
-  if (/刪除|刪掉|清空|清資料|永久移除/.test(t)) return 'delete'
-  if (/權限|密碼|帳號|金鑰|管理員/.test(t)) return 'permission'
-  if (/退款|補償|賠償|封鎖|停權|客人的錢|改規則/.test(t)) return 'customer_rights'
-  if (/付費|花錢|預算|廣告費|購買|採購|訂閱方案/.test(t)) return 'spend'
-  if (/上架|公開發布|對外發布/.test(t)) return 'publish'
+  if (/刪除|刪掉|清空|清資料|永久移除/.test(t) || /\b(delete|remove permanently|wipe|purge|erase)\b/i.test(t)) return 'delete'
+  if (/權限|密碼|帳號|金鑰|管理員/.test(t) || /\b(permissions?|passwords?|accounts? access|user accounts?|api keys?|credentials?|admin (access|rights))\b/i.test(t)) return 'permission'
+  if (/退款|補償|賠償|封鎖|停權|客人的錢|改規則/.test(t) || /\b(refunds?|compensat\w*|ban|suspend\w*|customers?'? (money|rights)|change the rules)\b/i.test(t)) return 'customer_rights'
+  if (/付費|花錢|預算|廣告費|購買|採購|訂閱方案/.test(t) || /\b(pay for|paid (ads?|plan)|spend(ing)? money|ad (spend|budget)|budget|purchase\w*|buy|procure\w*|subscription plan)\b/i.test(t)) return 'spend'
+  if (/上架|公開發布|對外發布/.test(t) || /\b(publish\w*|go public|release publicly|launch publicly)\b/i.test(t)) return 'publish'
   return null
 }
 
@@ -90,39 +97,39 @@ export function parseWrapUp(raw: string, members: string[], ownerTypes: readonly
       .filter((x) => String(x.title ?? '').trim())
       .map((x) => ({ title: String(x.title).trim().slice(0, 120), why: String(x.why ?? '').slice(0, 300), format: x.format ? String(x.format).slice(0, 40) : undefined, proposed_by: members.includes(String(x.proposed_by)) ? String(x.proposed_by) : undefined }))
     const pending = String(o.pending ?? '').replace(/\*\*/g, '').trim()
-    return { decision: decision.slice(0, 400), items, pending: /^(無|沒有|none)?[。.]?$/i.test(pending) ? '' : pending.slice(0, 300), ideas }
+    return { decision: decision.slice(0, 400), items, pending: /^(無|沒有|none|n\/a|nothing)?[。.]?$/i.test(pending) ? '' : pending.slice(0, 300), ideas }
   } catch {
     return null
   }
 }
 
 /** 散會總結（會議裡的總結＝貼回 PM 對話的那段） */
-export function wrapUpText(w: WrapUp, done: { item: WrapItem; result: string }[], nameOf: (id: string) => string, opt: { idle?: boolean; blocked?: string } = {}): string {
-  const lines = [opt.idle ? '無人在場自動散會。' : '', `結論：${w.decision}`]
-  if (opt.blocked) lines.push(`待辦沒派：${opt.blocked}`)
-  for (const d of done) lines.push(`・${nameOf(d.item.to)}：${d.item.title}（${d.result}）`)
-  if (w.pending) lines.push(`待繼續：${w.pending}`)
+export function wrapUpText(w: WrapUp, done: { item: WrapItem; result: string }[], nameOf: (id: string) => string, opt: { idle?: boolean; blocked?: string; locale?: Locale } = {}): string {
+  const t = tr(M, opt.locale ?? 'zh-TW')
+  const lines = [opt.idle ? t('wrapIdle') : '', t('wrapDecision', { s: w.decision })]
+  if (opt.blocked) lines.push(t('wrapBlocked', { s: opt.blocked }))
+  for (const d of done) lines.push(t('wrapItem', { who: nameOf(d.item.to), title: d.item.title, result: d.result }))
+  if (w.pending) lines.push(t('wrapPending', { s: w.pending }))
   return lines.filter(Boolean).join('\n')
 }
 
 export const DRAFT_HEAD = '老闆離席，以下尚未確認（待辦都還沒派）：'
+export const DRAFT_HEAD_EN = tr(M, 'en')('draftHead')
 /** 老闆離席時貼回 PM 對話的那段：結論草案＋建議待辦（都還沒派） */
-export function draftText(w: WrapUp, nameOf: (id: string) => string): string {
-  return [DRAFT_HEAD, `結論草案：${w.decision}`,
-    ...w.items.map((x, i) => `${i + 1}. ${nameOf(x.to)}：${x.title}（建議 ${Math.round(x.dueHours / 24)} 天內${x.ownerType ? '，要老闆確認' : ''}）`),
-    w.items.length ? '' : '沒有建議的待辦。', w.pending ? `待繼續：${w.pending}` : '',
-    '說「照這個做」就派出去；要改哪一件直接說；說「繼續討論剛剛那件」就再開一場。'].filter(Boolean).join('\n')
+export function draftText(w: WrapUp, nameOf: (id: string) => string, locale: Locale = 'zh-TW'): string {
+  const t = tr(M, locale)
+  return [t('draftHead'), t('draftDecision', { s: w.decision }),
+    ...w.items.map((x, i) => t('draftItem', { i: i + 1, who: nameOf(x.to), title: x.title, days: Math.round(x.dueHours / 24), owner: !!x.ownerType })),
+    w.items.length ? '' : t('draftNoItems'), w.pending ? t('wrapPending', { s: w.pending }) : '',
+    t('draftTail')].filter(Boolean).join('\n')
 }
 
 /** 主持人整理結論的提示詞（專案名、員工名單由呼叫端帶） */
-export function wrapPrompt(p: { project: string; hostName: string; kind: string; topic: string; members: { id: string; name: string }[]; ownerTypes: readonly string[]; context?: string[] }): string {
-  const ids = p.members.map((a) => `${a.id}＝${a.name}`).join('、')
-  return `你是「${p.project}」AI 團隊的「${p.hostName}」，這場「${MEETING_LABEL[p.kind] ?? p.kind}」（${p.topic}）要散會了，請整理結論與待辦。只回一個 JSON，不要其他字：
-{"decision":"結論（150 字內，講共識、決定與理由，有數字要附出處）","action_items":[{"to":"員工代號","title":"一句話要做什麼","detail":"怎麼做、怎麼量成效","due_days":3,"needs_owner":null}],"pending":"還沒講完、下次要接著討論的（沒有就空字串）"${p.kind === 'ideation' ? ',"ideas":[{"title":"點子標題","why":"為什麼（帶數據）","proposed_by":"員工代號"}]' : ''}}
-- action_items 最多 5 件，to 只能是：${ids}；due_days 1～14（幾天內做完）。真人說要做、同意要做的才列，討論過被否決的不列；沒有待辦就空陣列。
-- 屬於要老闆授權的（${p.ownerTypes.join('|')}），needs_owner 填那一種（會送老闆待確認），其餘 null。
-- 繁體中文、純文字、不用 emoji、不客套；只根據會議裡真的講過的內容，不准編。
-${p.context?.length ? `開會前的 PM 對話：\n${p.context.join('\n')}` : ''}`
+export function wrapPrompt(p: { project: string; hostName: string; kind: string; topic: string; members: { id: string; name: string }[]; ownerTypes: readonly string[]; context?: string[]; locale?: Locale }): string {
+  const locale = p.locale ?? 'zh-TW'
+  const t = tr(M, locale)
+  const ids = p.members.map((a) => `${a.id}${locale === 'en' ? '=' : '＝'}${a.name}`).join(t('idsSep'))
+  return t('wrapPrompt', { project: p.project, host: p.hostName, label: meetingLabel(p.kind, locale) ?? p.kind, topic: p.topic, ids, ideas: p.kind === 'ideation', ownerTypes: p.ownerTypes.join('|'), context: p.context?.length ? p.context.join('\n') : '' })
 }
 
 /**

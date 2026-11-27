@@ -68,8 +68,8 @@ class PgSchema {
   admin: pg.Pool
   schema = `kit_test_${randomBytes(5).toString('hex')}`
   store!: PgStore
-  constructor(url: string) {
-    this.admin = new pg.Pool({ connectionString: url, max: 3, types: KIT_PG_TYPES })
+  constructor(url: string | pg.Pool) {
+    this.admin = typeof url === 'string' ? new pg.Pool({ connectionString: url, max: 3, types: KIT_PG_TYPES }) : url
   }
   async create() {
     const c = await this.admin.connect()
@@ -132,6 +132,25 @@ class PgSchema {
  */
 export function forEachStore(fn: (make: () => Promise<Harness>, kind: StoreKind) => void) {
   describe('[memory]', () => fn(async () => memoryHarness(), 'memory'))
+  // KIT_TEST_PGLITE=1：同一套 Postgres 測試對內建資料庫（PGlite）跑一次
+  if (process.env.KIT_TEST_PGLITE) {
+    describe('[pglite]', () => {
+      let db: PgSchema
+      beforeAll(async () => {
+        const { PGlite } = await import('@electric-sql/pglite')
+        const { pglitePool } = await import('../../packages/core/store/pglite')
+        const lite = new PGlite()
+        await lite.waitReady
+        db = new PgSchema(pglitePool(lite))
+        await db.create()
+      }, 120_000)
+      afterAll(async () => { await db.drop() }, 60_000)
+      fn(async () => {
+        await db.reset()
+        return db.harness()
+      }, 'pg')
+    })
+  }
   if (!PG_URL) {
     describe.skip('[pg]（沒設 KIT_TEST_PG_URL，略過）', () => fn(async () => memoryHarness(), 'pg'))
     return

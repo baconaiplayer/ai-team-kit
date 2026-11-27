@@ -11,6 +11,8 @@
  */
 import { spawn } from 'node:child_process'
 import type { AiRunner } from '../inbox/types'
+import { getLocale, tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type Difficulty = 'light' | 'standard' | 'heavy'
 export const DIFFICULTIES: readonly Difficulty[] = ['light', 'standard', 'heavy']
@@ -35,8 +37,8 @@ export const CORE_DIFFICULTY_BY_TYPE: Record<string, Difficulty> = {
   ci_fix: 'standard', build_tool: 'standard', dev_request: 'standard', pm_adjust: 'standard', meeting_action: 'standard',
   duty_job_alert: 'light', content_fix: 'light', ci_run: 'light',
 }
-export const CORE_HEAVY_WORDS = ['資料庫', 'migration', '架構', '重構', 'refactor', '金流', '付款', '權限', '資安', 'security', '效能', 'performance', '退版', '併發', 'race', '加密']
-export const CORE_LIGHT_WORDS = ['整理', '摘要', '總結', '回覆', '翻譯', '錯字', '格式', '通知', '常見問題', 'faq', 'typo', '提醒', '紀錄']
+export const CORE_HEAVY_WORDS = ['資料庫', 'migration', '架構', '重構', 'refactor', '金流', '付款', '權限', '資安', 'security', '效能', 'performance', '退版', '併發', 'race', '加密', 'database', 'architecture', 'payment', 'permission', 'rollback', 'concurrency', 'encryption']
+export const CORE_LIGHT_WORDS = ['整理', '摘要', '總結', '回覆', '翻譯', '錯字', '格式', '通知', '常見問題', 'faq', 'typo', '提醒', '紀錄', 'summary', 'summarize', 'reply', 'translate', 'reminder', 'notification']
 
 export interface DifficultyTask {
   type: string
@@ -46,7 +48,8 @@ export interface DifficultyTask {
   fails?: number
 }
 
-export function classifyDifficulty(t: DifficultyTask, rules: DifficultyRules = {}): { level: Difficulty; reasons: string[] } {
+export function classifyDifficulty(t: DifficultyTask, rules: DifficultyRules = {}, locale: Locale = 'zh-TW'): { level: Difficulty; reasons: string[] } {
+  const m = tr(M, locale)
   const p = (t.payload && typeof t.payload === 'object' ? t.payload : {}) as Record<string, unknown>
   const reasons: string[] = []
   let level: Difficulty
@@ -55,25 +58,25 @@ export function classifyDifficulty(t: DifficultyTask, rules: DifficultyRules = {
   const byType = { ...CORE_DIFFICULTY_BY_TYPE, ...(rules.byType ?? {}) }
   if (isDifficulty(p.difficulty)) {
     level = p.difficulty
-    reasons.push('派工時標的')
+    reasons.push(m('rsMarked'))
   } else if (byType[t.type]) {
     level = byType[t.type]
-    reasons.push(`任務類型 ${t.type}`)
+    reasons.push(m('rsType', { type: t.type }))
   } else {
     const heavy = has([...CORE_HEAVY_WORDS, ...(rules.heavyWords ?? [])])
     const light = has([...CORE_LIGHT_WORDS, ...(rules.lightWords ?? [])])
     level = heavy ? 'heavy' : light ? 'light' : 'standard'
-    reasons.push(heavy ? `提到「${heavy}」` : light ? `提到「${light}」` : '判不出來，當一般')
+    reasons.push(heavy ? m('rsWord', { s: heavy }) : light ? m('rsWord', { s: light }) : m('rsUnknown'))
   }
   const size = JSON.stringify(t.payload ?? '').length
   if (level === 'light' && size > (rules.longChars ?? 4000)) {
     level = 'standard'
-    reasons.push(`內容很長（${size} 字）`)
+    reasons.push(m('rsLong', { n: size }))
   }
   const fails = Math.max(0, Number(t.fails) || 0)
   if (fails > 0 && level !== 'heavy') {
     level = harder(level, fails)
-    reasons.push(`失敗過 ${fails} 次，升一級`)
+    reasons.push(m('rsFails', { n: fails }))
   }
   return { level, reasons }
 }
@@ -106,6 +109,8 @@ export interface ModelRouterOptions {
   maxTokens?: Partial<Record<Difficulty, number>>
   /** 換模型時通知（記錄用；丟錯不影響） */
   onFallback?: (p: { difficulty: Difficulty; from: string; error: string }) => void
+  /** 錯誤訊息的語言（預設 getLocale()；有專案就給 project.locale） */
+  locale?: Locale
 }
 
 /**
@@ -114,6 +119,7 @@ export interface ModelRouterOptions {
  */
 export function createModelRouter(o: ModelRouterOptions): AiRunner {
   const caps = { ...DEFAULT_MAX_TOKENS, ...(o.maxTokens ?? {}) }
+  const m = tr(M, o.locale ?? getLocale())
   const listFor = (d: Difficulty): { level: Difficulty; refs: ModelRef[] } => {
     for (let i = DIFFICULTIES.indexOf(d); i < DIFFICULTIES.length; i++) {
       const lv = DIFFICULTIES[i]
@@ -125,7 +131,7 @@ export function createModelRouter(o: ModelRouterOptions): AiRunner {
   return async (req) => {
     const want = isDifficulty(req.difficulty) ? req.difficulty : difficultyOfTier(req.tier)
     const { level, refs } = listFor(want)
-    if (!refs.length) throw new Error(`難度 ${want} 以上都沒有設定可用的模型（檢查 models 與 providers）`)
+    if (!refs.length) throw new Error(m('noModels', { d: want }))
     let last = ''
     for (const ref of refs) {
       const maxTokens = Math.min(req.maxTokens ?? caps[level], ref.maxTokens ?? Infinity, caps[level])
@@ -137,7 +143,7 @@ export function createModelRouter(o: ModelRouterOptions): AiRunner {
         try { o.onFallback?.({ difficulty: level, from: `${ref.provider}/${ref.model}`, error: last }) } catch { /* 記錄失敗不影響 */ }
       }
     }
-    throw new Error(`難度 ${level} 的模型都失敗了：${last}`)
+    throw new Error(m('allFailed', { d: level, s: last }))
   }
 }
 
@@ -148,7 +154,7 @@ export type FetchJson = (url: string, init: { method: string; headers: Record<st
 async function postJson(fetch: FetchJson, label: string, url: string, headers: Record<string, string>, body: unknown): Promise<Record<string, unknown>> {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) })
   const t = await r.text()
-  if (!r.ok) throw new Error(`${label} ${r.status}：${t.slice(0, 300)}`)
+  if (!r.ok) throw new Error(tr(M, getLocale())('httpFailed', { label, status: r.status, s: t.slice(0, 300) }))
   return JSON.parse(t) as Record<string, unknown>
 }
 
@@ -167,7 +173,7 @@ export function anthropicProvider(o: { apiKey: string; fetch: FetchJson; baseUrl
 /** OpenAI Chat Completions 格式：OpenAI、OpenRouter、DeepSeek、Groq、Together、Mistral、本機 Ollama（http://localhost:11434/v1）、LM Studio、vLLM… */
 export function openaiCompatibleProvider(o: { baseUrl: string; apiKey?: string; fetch: FetchJson; label?: string; headers?: Record<string, string>; via?: 'api' | 'subscription' }): Provider {
   return async (q) => {
-    const j = await postJson(o.fetch, o.label ?? 'OpenAI 相容', `${o.baseUrl.replace(/\/+$/, '')}/chat/completions`, { ...(o.apiKey ? { Authorization: `Bearer ${o.apiKey}` } : {}), ...(o.headers ?? {}) }, {
+    const j = await postJson(o.fetch, o.label ?? tr(M, getLocale())('openaiCompat'), `${o.baseUrl.replace(/\/+$/, '')}/chat/completions`, { ...(o.apiKey ? { Authorization: `Bearer ${o.apiKey}` } : {}), ...(o.headers ?? {}) }, {
       model: q.model, max_tokens: q.maxTokens, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }],
     })
     const msg = (j.choices as { message?: { content?: unknown } }[] | undefined)?.[0]?.message?.content
@@ -210,7 +216,7 @@ export function cliProvider(o: { bin: string; args: (q: ProviderRequest) => stri
       p.on('error', (e) => { clearTimeout(t); bad(e) })
       p.on('close', (code) => {
         clearTimeout(t)
-        if (code !== 0) return bad(new Error(`${o.bin} 結束碼 ${code}：${err.slice(-300)}`))
+        if (code !== 0) return bad(new Error(tr(M, getLocale())('cliExit', { bin: o.bin, code, s: err.slice(-300) })))
         try { ok({ text: o.parse ? o.parse(out) : out.trim(), via: 'subscription' }) } catch (e) { bad(e) }
       })
       p.stdin.end(`${q.system}\n\n${q.user}`)

@@ -12,6 +12,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, posix } from 'node:path'
+import { tr, type Locale } from '../i18n'
+import { SCHEDULE } from './messages'
 
 export type SchedulePlatform = 'macos' | 'linux' | 'cron' | 'windows'
 export const SCHEDULE_PLATFORMS: readonly SchedulePlatform[] = ['macos', 'linux', 'cron', 'windows']
@@ -37,6 +39,8 @@ export interface ScheduleOptions {
   logDir?: string
   jobs?: ScheduleJob[]
   labelPrefix?: string
+  /** 註解、說明用什麼語言（預設 zh-TW） */
+  locale?: Locale
 }
 
 export interface ScheduleOutput { files: { path: string; content: string }[]; install: string[]; uninstall: string[]; notes: string[] }
@@ -57,9 +61,10 @@ function envVars(o: ScheduleOptions): Record<string, string> {
 }
 
 export function scheduleFiles(o: ScheduleOptions): ScheduleOutput {
-  if (!KEY_RE.test(o.key)) throw new Error(`專案代號不合法：${o.key}`)
+  const t = tr(SCHEDULE, o.locale ?? 'zh-TW')
+  if (!KEY_RE.test(o.key)) throw new Error(t('keyBad', { key: o.key }))
   for (const [k, v] of Object.entries({ node: o.node, kitBin: o.kitBin, envFile: o.envFile })) {
-    if (!v || /[\r\n]/.test(v)) throw new Error(`${k} 不合法`)
+    if (!v || /[\r\n]/.test(v)) throw new Error(t('fieldBad', { k }))
   }
   const jobs = o.jobs ?? DEFAULT_JOBS
   const prefix = o.labelPrefix ?? 'local.aiteam'
@@ -106,7 +111,7 @@ export function scheduleFiles(o: ScheduleOptions): ScheduleOutput {
       files.push({
         path: `${unit}.service`,
         content: `[Unit]
-Description=AI 團隊 ${o.key}：${j.name}
+Description=${t('unit', { key: o.key, job: j.name })}
 
 [Service]
 Type=oneshot
@@ -117,7 +122,7 @@ ExecStart=${argv(j).map(sd).join(' ')}
       files.push({
         path: `${unit}.timer`,
         content: `[Unit]
-Description=AI 團隊 ${o.key}：${j.name} 排程
+Description=${t('timer', { key: o.key, job: j.name })}
 
 [Timer]
 ${j.daily ? `OnCalendar=*-*-* ${String(j.daily.hour).padStart(2, '0')}:${String(j.daily.minute).padStart(2, '0')}:00\nPersistent=true` : `OnBootSec=2min\nOnUnitActiveSec=${j.everyMin ?? 10}min`}
@@ -131,14 +136,14 @@ WantedBy=timers.target
     }
     install.unshift('mkdir -p ~/.config/systemd/user && cp aiteam-*.service aiteam-*.timer ~/.config/systemd/user/ && systemctl --user daemon-reload')
     uninstall.push('systemctl --user daemon-reload')
-    notes.push('沒登入也要跑（雲端主機、伺服器）：loginctl enable-linger $USER')
+    notes.push(t('linger'))
   } else if (o.platform === 'cron') {
     const envPrefix = Object.entries(env).map(([k, v]) => `${k}=${sh(v)}`).join(' ')
     const lines = jobs.map((j) => {
       const when = j.daily ? `${j.daily.minute} ${j.daily.hour} * * *` : `*/${j.everyMin ?? 10} * * * *`
       return `${when} ${envPrefix} ${argv(j).map(sh).join(' ')} >> ${sh(posix.join(logDir.replace(/\\/g, '/'), `${j.name}.log`))} 2>&1 # aiteam:${o.key}`
     })
-    files.push({ path: 'crontab.txt', content: `# AI 團隊 ${o.key} 的排程（aiteam:${o.key} 標記的這幾行由模組產生）\n${lines.join('\n')}\n` })
+    files.push({ path: 'crontab.txt', content: `${t('crontab', { key: o.key })}\n${lines.join('\n')}\n` })
     install.push(`mkdir -p ${sh(logDir)} && (crontab -l 2>/dev/null | grep -v 'aiteam:${o.key}'; grep -v '^#' crontab.txt) | crontab -`)
     uninstall.push(`crontab -l | grep -v 'aiteam:${o.key}' | crontab -`)
   } else {
@@ -158,14 +163,15 @@ WantedBy=timers.target
       install.push(`schtasks /Create /F /TN "aiteam\\${name}" ${sched} /TR "\\"%CD%\\${name}.cmd\\""`)
       uninstall.push(`schtasks /Delete /F /TN "aiteam\\${name}"`)
     }
-    notes.push('本機開發工人（dev）在原生 Windows 沒有 Claude Code 沙箱，不會跑；建議在 WSL2 裡用 linux 或 cron 排程，或在設定檔寫 KIT_DEV_SANDBOX=off 明講自己承擔風險')
-    notes.push('在放這些 .cmd 的資料夾用「命令提示字元」執行安裝指令（%CD% 是目前資料夾）')
+    notes.push(t('winNoSandbox'))
+    notes.push(t('winCmd'))
   }
   return { files, install, uninstall, notes }
 }
 
-export function writeSchedule(dir: string, out: ScheduleOutput): void {
+export function writeSchedule(dir: string, out: ScheduleOutput, locale: Locale = 'zh-TW'): void {
+  const t = tr(SCHEDULE, locale)
   mkdirSync(dir, { recursive: true })
   for (const f of out.files) writeFileSync(join(dir, f.path), f.content)
-  writeFileSync(join(dir, 'INSTALL.txt'), `安裝（要老闆說才裝；在這個資料夾裡執行）：\n${out.install.map((l) => `  ${l}`).join('\n')}\n\n移除：\n${out.uninstall.map((l) => `  ${l}`).join('\n')}\n${out.notes.length ? `\n注意：\n${out.notes.map((l) => `  - ${l}`).join('\n')}\n` : ''}`)
+  writeFileSync(join(dir, 'INSTALL.txt'), `${t('installHead')}\n${out.install.map((l) => `  ${l}`).join('\n')}\n\n${t('uninstallHead')}\n${out.uninstall.map((l) => `  ${l}`).join('\n')}\n${out.notes.length ? `\n${t('notesHead')}\n${out.notes.map((l) => `  - ${l}`).join('\n')}\n` : ''}`)
 }

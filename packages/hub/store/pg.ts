@@ -7,6 +7,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import { getLocale, tr } from '../../core/i18n'
+import { HUB_DEV } from '../messages'
 import { HubError, type Account, type AuditRow, type Floor, type HubStore, type Pair, type Project, type SessionRow, type SetupTokenRow, type ThrottleRow } from './types'
 
 export const HUB_MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'migrations', 'hub')
@@ -15,7 +17,7 @@ export interface Queryable { query(sql: string, vals?: unknown[]): Promise<{ row
 
 const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/
 export function sqlForHubSchema(sql: string, schema: string): string {
-  if (!SCHEMA_RE.test(schema)) throw new Error(`schema 名稱不合法：${schema}`)
+  if (!SCHEMA_RE.test(schema)) throw new Error(tr(HUB_DEV, getLocale())('schemaBadNamed', { s: schema }))
   if (schema === 'hub') return sql
   return sql.replace(/\bhub\./g, `${schema}.`).replace(/SCHEMA IF NOT EXISTS hub\b/g, `SCHEMA IF NOT EXISTS ${schema}`).replace(/ON SCHEMA hub\b/g, `ON SCHEMA ${schema}`)
 }
@@ -36,7 +38,7 @@ export async function applyHubMigrations(client: Queryable, schema = 'hub', o: {
     let prev: string | null = null
     if (reg.rows[0]?.t) prev = ((await client.query(`SELECT md5 FROM "${schema}"._kit_migrations WHERE filename = $1`, [m.file])).rows[0]?.md5 as string) ?? null
     if (prev === m.md5) continue
-    if (prev) throw new Error(`${m.file} 已經跑過但內容被改了`)
+    if (prev) throw new Error(tr(HUB_DEV, getLocale())('migChanged', { f: m.file }))
     if (tx) await client.query('BEGIN')
     try {
       await client.query(sqlForHubSchema(m.sql, schema))
@@ -44,7 +46,7 @@ export async function applyHubMigrations(client: Queryable, schema = 'hub', o: {
       if (tx) await client.query('COMMIT')
     } catch (e) {
       if (tx) await client.query('ROLLBACK')
-      throw new Error(`${m.file} 失敗：${(e as Error).message}`)
+      throw new Error(tr(HUB_DEV, getLocale())('migFailed', { f: m.file, e: (e as Error).message }))
     }
     applied.push(m.file)
   }
@@ -60,7 +62,7 @@ export class PgHubStore implements HubStore {
   private s: string
   constructor(o: { db?: Queryable; connectionString?: string; schema?: string }) {
     this.s = o.schema ?? 'hub'
-    if (!SCHEMA_RE.test(this.s)) throw new Error('schema 名稱不合法')
+    if (!SCHEMA_RE.test(this.s)) throw new Error(tr(HUB_DEV, getLocale())('schemaBad'))
     this.db = o.db ?? new pg.Pool({ connectionString: o.connectionString, max: 4 })
   }
   private t(name: string) { return `"${this.s}".${name}` }

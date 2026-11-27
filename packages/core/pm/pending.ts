@@ -15,6 +15,8 @@ import { decide, listPending } from '../owner'
 import { isDecider } from '../owner/deciders'
 import { parseDecisionIntent } from '../meeting/agenda'
 import type { MeetingRooms } from '../meeting/rooms'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export const ASK_DAYS = 7
 /** 列給他看的清單多久內回「第 N 件」才算數 */
@@ -26,8 +28,13 @@ export type PendingItem = { n: number; kind: 'draft' | 'ask' | 'decision'; ref: 
 
 const CN: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩'
+const EN_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 }
+const EN_ORD: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10 }
 
-/** 「第 2 件不用」→ { n: 2, rest: '不用' }；「那件駁回」「這件照做」→ n: 1；不是在回清單回 null */
+/**
+ * 「第 2 件不用」→ { n: 2, rest: '不用' }；「那件駁回」「這件照做」→ n: 1；不是在回清單回 null。
+ * 英文也認（不管專案語言）：「item 2 approve」「#2: no」「no. 3 reject」「the second one approve」「that one approve」
+ */
 export function parsePendingRef(text: string): { n: number; rest: string } | null {
   const t = text.trim().replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))
   const m = /^第\s*([0-9]{1,2}|[一二三四五六七八九十])\s*(件|個|項|則)\s*[：:，,、\s]*([\s\S]*)$/.exec(t)
@@ -36,14 +43,20 @@ export function parsePendingRef(text: string): { n: number; rest: string } | nul
   if (c >= 0) return { n: c + 1, rest: t.slice(1).replace(/^[：:，,、\s]+/, '') }
   const that = /^(那件|這件|那個|剛剛那件)\s*[：:，,、\s]*([\s\S]+)$/.exec(t)
   if (that && parseDecisionIntent(that[2]).kind !== 'none') return { n: 1, rest: that[2].trim() }
+  const en = /^(?:item|no\.|number|#)\s*#?\s*([0-9]{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b\s*[:：,，.\-)\s]*([\s\S]*)$/i.exec(t)
+  if (en) { const k = en[1].toLowerCase(); return { n: /\d/.test(k) ? Number(k) : EN_NUM[k], rest: en[2].trim() } }
+  const ord = /^(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|([0-9]{1,2})(?:st|nd|rd|th))\s+(?:one|item)\b\s*[:：,，.\-\s]*([\s\S]*)$/i.exec(t)
+  if (ord) return { n: ord[2] ? Number(ord[2]) : EN_ORD[ord[1].toLowerCase()], rest: ord[3].trim() }
+  const thatEn = /^(?:that|this|the) (?:one|item)\s*[:：,，.\-\s]*([\s\S]+)$/i.exec(t)
+  if (thatEn && parseDecisionIntent(thatEn[1]).kind !== 'none') return { n: 1, rest: thatEn[1].trim() }
   return null
 }
 
 /** 清單的標題文字（畫面最上面那一行） */
-export function pendingHeadline(items: PendingItem[]): string {
+export function pendingHeadline(items: PendingItem[], locale: Locale = 'zh-TW'): string {
   if (!items.length) return ''
   const dec = items.filter((x) => x.kind === 'decision').length
-  return `你還有 ${items.length} 件沒回${dec ? `（其中待確認 ${dec} 件）` : ''}。回「第 N 件照做／不用／駁回」就好。`
+  return tr(M, locale)('headline', { n: items.length, dec })
 }
 
 export type PendingResolve =
@@ -64,6 +77,11 @@ export function createPmPending(o: PmPendingOptions) {
   const store = core.store
   const now = o.now ?? (() => new Date())
   const target = o.target ?? 'pm'
+  const locale = core.project.locale
+  const t = tr(M, locale)
+  // 標題前後綴：兩種語言都拿得掉（清單可能是換語言之前列的）
+  const DRAFT_TAIL = /的結論草案還沒確認$| not confirmed yet$/
+  const ASK_HEAD = /^PM 問你：|^PM asked you: /
 
   /** 列給這個人看（記下這份清單，之後的「第 N 件」照它對） */
   async function list(username: string): Promise<PendingItem[]> {
@@ -76,18 +94,18 @@ export function createPmPending(o: PmPendingOptions) {
   /** 重新列一次（記下來），附一句為什麼 */
   async function reshow(username: string, why: string): Promise<PendingResolve | null> {
     const items = await list(username)
-    if (!items.length) return { handled: true, reply: `${why}現在沒有要回的事了。` }
-    return { handled: true, reply: `${why}重新列一次：\n${items.map((x) => `第 ${x.n} 件：${x.title}`).join('\n')}\n要處理哪一件請再說一次（例：「第 1 件照做」）。` }
+    if (!items.length) return { handled: true, reply: t('nothingLeft', { s: why }) }
+    return { handled: true, reply: t('reshow', { why, list: items.map((x) => t('listLine', { n: x.n, title: x.title })).join('\n') }) }
   }
 
   async function build(username: string): Promise<PendingItem[]> {
     const out: Omit<PendingItem, 'n'>[] = []
-    if (o.rooms) for (const d of await o.rooms.openDrafts(username)) out.push({ kind: 'draft', ref: d.meeting.id, title: `討論會議「${d.meeting.topic}」的結論草案還沒確認`, text: d.text.slice(0, 600) })
+    if (o.rooms) for (const d of await o.rooms.openDrafts(username)) out.push({ kind: 'draft', ref: d.meeting.id, title: t('draftTitle', { s: d.meeting.topic }), text: d.text.slice(0, 600) })
     const since = new Date(now().getTime() - ASK_DAYS * 86_400_000).toISOString()
     for (const c of await store.pmHistory(username, { limit: 30, target })) {
       const meta = c.meta ?? {}
       if (c.created_at < since || !meta.ask_owner || meta.ask_answered_at) continue
-      out.push({ kind: 'ask', ref: String(c.id), title: `PM 問你：${String(meta.ask_owner).slice(0, 120)}`, text: String(c.reply ?? '').slice(0, 400) })
+      out.push({ kind: 'ask', ref: String(c.id), title: t('askTitle', { s: String(meta.ask_owner).slice(0, 120) }), text: String(c.reply ?? '').slice(0, 400) })
     }
     if (isDecider(core.project.deciders, username)) for (const d of await listPending(core)) out.push({ kind: 'decision', ref: d.id, title: d.title, text: d.why.slice(0, 300) })
     return out.map((x, i) => ({ ...x, n: i + 1 }))
@@ -101,45 +119,45 @@ export function createPmPending(o: PmPendingOptions) {
     const fresh = await build(p.username)
     if (!shown || !Array.isArray(shown.items) || now().getTime() - Date.parse(shown.at) > SHOWN_TTL_MS) {
       if (!fresh.length) return null
-      return reshow(p.username, shown ? '清單是一陣子以前列的，可能變了，先不動手。' : '')
+      return reshow(p.username, shown ? t('stale') : '')
     }
     const picked = shown.items.find((x) => x.n === ref.n)
-    if (!picked) return shown.items.length ? { handled: true, reply: `清單上沒有第 ${ref.n} 件，上次列的是 ${shown.items.length} 件。` } : (fresh.length ? reshow(p.username, '') : null)
+    if (!picked) return shown.items.length ? { handled: true, reply: t('noSuchItem', { n: ref.n, len: shown.items.length }) } : (fresh.length ? reshow(p.username, '') : null)
     // 照上次列給他看的那一件（kind＋ref）找；已經不在了（處理過、過期）就不動手
     const it = fresh.find((x) => x.kind === picked.kind && x.ref === picked.ref)
-    if (!it) return reshow(p.username, `第 ${ref.n} 件「${picked.title}」已經處理過或不在了，先不動手。`)
+    if (!it) return reshow(p.username, t('gone', { n: ref.n, title: picked.title }))
     const intent = parseDecisionIntent(ref.rest)
     if (it.kind === 'draft') {
-      if (!o.rooms) return { handled: true, reply: '這個專案沒有接會議室。' }
+      if (!o.rooms) return { handled: true, reply: t('noRooms') }
       if (intent.kind === 'approve') {
         const r = await o.rooms.confirmDraft(it.ref, p.username)
-        return { handled: true, reply: r.ok ? `好，照草案派出去了：\n${(r.results ?? []).map((x) => `・${x.title}（${x.result}）`).join('\n') || '沒有待辦'}` : r.message }
+        return { handled: true, reply: r.ok ? t('draftSent', { s: (r.results ?? []).map((x) => t('draftSentItem', { title: x.title, result: x.result })).join('\n') || t('noItems') }) : r.message }
       }
       if (intent.kind === 'reject' || intent.kind === 'skip') {
         await o.rooms.dropDraft(it.ref, p.username)
-        return { handled: true, reply: `好，${it.title.replace(/的結論草案還沒確認$/, '')}的草案放棄，待辦不派。` }
+        return { handled: true, reply: t('draftDropped', { s: it.title.replace(DRAFT_TAIL, '') }) }
       }
-      if (intent.kind === 'continue') return { handled: false, text: `繼續討論剛剛那件（會議 ${it.ref}）` }
-      return { handled: false, text: `對討論會議的結論草案（會議 ${it.ref}）的修改：${ref.rest}\n改完帶改過的待辦確認派出去。\n草案：\n${it.text}` }
+      if (intent.kind === 'continue') return { handled: false, text: t('continueDraft', { s: it.ref }) }
+      return { handled: false, text: t('reviseDraft', { ref: it.ref, rest: ref.rest, text: it.text }) }
     }
     if (it.kind === 'ask') {
       const c = await store.getPmCommand(Number(it.ref))
       if (c) await store.updatePmCommand(c.id, { meta: toJson({ ...(c.meta ?? {}), ask_answered_at: now().toISOString() }) as never })
-      return { handled: false, text: `（回覆你之前問的：${it.title.replace(/^PM 問你：/, '')}）${ref.rest}` }
+      return { handled: false, text: t('askAnswer', { q: it.title.replace(ASK_HEAD, ''), rest: ref.rest }) }
     }
-    if (!isDecider(core.project.deciders, p.username)) return { handled: true, reply: '待確認只有決定人可以同意或駁回。' }
+    if (!isDecider(core.project.deciders, p.username)) return { handled: true, reply: t('onlyDecider') }
     const action = intent.kind === 'approve' ? 'approve' : intent.kind === 'reject' ? 'reject' : intent.kind === 'revise' ? 'revise' : null
-    if (!action) return { handled: true, reply: `「${it.title}」要同意、駁回，還是改完再議？` }
+    if (!action) return { handled: true, reply: t('askAction', { s: it.title }) }
     const open = await store.getOpenMeeting()
     if (open && (open.agenda as { decision_id: string; status: string }[]).some((a) => a.decision_id === it.ref && !['approved', 'rejected', 'revise', 'skipped', 'outside'].includes(a.status))) {
-      return { handled: true, reply: '這件正在待確認會議裡討論，請到會議裡說。' }
+      return { handled: true, reply: t('inMeeting') }
     }
     const r = await decide(core, it.ref, action, action === 'approve' ? '' : 'reason' in intent ? intent.reason : '', p.username)
-    const zh = action === 'approve' ? '同意' : action === 'reject' ? '駁回' : '改完再議'
-    return { handled: true, reply: `${r.ok ? '好，' : '沒成功：'}「${it.title}」${zh}${r.ok ? '了' : ''}。${r.message}` }
+    const act = action === 'approve' ? t('actApprove') : action === 'reject' ? t('actReject') : t('actRevise')
+    return { handled: true, reply: t('decided', { ok: r.ok, title: it.title, act, msg: r.message }) }
   }
 
-  return { list, resolve, headline: async (username: string) => pendingHeadline(await list(username)) }
+  return { list, resolve, headline: async (username: string) => pendingHeadline(await list(username), locale) }
 }
 
 export type PmPending = ReturnType<typeof createPmPending>

@@ -24,6 +24,8 @@ import type { Hub, Viewer } from './service'
 import { HubError } from './store/types'
 import { sameSecret } from './rules'
 import { adminPage, setupPage } from './ui'
+import type { Locale } from '../core/i18n'
+import { hubErrorText, localeFromAcceptLanguage } from './messages'
 
 export interface HttpOptions {
   hub: Hub
@@ -38,6 +40,8 @@ export interface HttpOptions {
   cookieName?: string
   /** 專案登記預設只收工作主機本機；true＝經 Tunnel 也收（不建議） */
   allowRemoteRegister?: boolean
+  /** 畫面與錯誤訊息的語言；不給＝看瀏覽器的 Accept-Language，認不得用 zh-TW */
+  locale?: Locale
 }
 
 const MAX_BODY = 64 * 1024
@@ -45,9 +49,14 @@ const MAX_BODY = 64 * 1024
 export function createHubHandler(o: HttpOptions) {
   const hub = o.hub
   const COOKIE = o.cookieName ?? 'hub_session'
+  /** 這個請求用哪個語言（錯誤訊息照這個換） */
+  const locs = new WeakMap<ServerResponse, Locale>()
+  const localeOf = (req: IncomingMessage): Locale => o.locale ?? localeFromAcceptLanguage(req.headers['accept-language']) ?? 'zh-TW'
 
   const send = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
     const isStr = typeof body === 'string'
+    const err = !isStr && body && typeof (body as { error?: unknown }).error === 'string' ? (body as { error: string }).error : null
+    if (err !== null) body = { ...(body as object), error: hubErrorText(err, locs.get(res) ?? 'zh-TW') }
     res.writeHead(status, {
       'Content-Type': isStr ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8',
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
@@ -92,10 +101,12 @@ export function createHubHandler(o: HttpOptions) {
     const path = url.pathname
     const method = req.method ?? 'GET'
     const ip = ipOf(req)
+    const lc = localeOf(req)
+    locs.set(res, lc)
     try {
       if (method === 'GET' && path === '/healthz') return send(res, 200, { ok: true })
-      if (method === 'GET' && path === '/') return send(res, 200, adminPage())
-      if (method === 'GET' && path === '/setup') return send(res, 200, setupPage())
+      if (method === 'GET' && path === '/') return send(res, 200, adminPage(lc))
+      if (method === 'GET' && path === '/setup') return send(res, 200, setupPage(lc))
 
       if (path === '/api/projects/register' && method === 'POST') {
         // 只給工作主機本機（經 Tunnel 進來的帶 cf-connecting-ip，一律擋）

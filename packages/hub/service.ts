@@ -11,6 +11,8 @@ import {
   passwordProblem, randomToken, recordFailure, sha256, signFloorToken, verifyPassword, FLOOR_TOKEN_TTL_SEC, KEY_RE,
 } from './rules'
 import { HubError, type Account, type Floor, type HubStore, type Project } from './store/types'
+import { getLocale, tr } from '../core/i18n'
+import { HUB_DEV } from './messages'
 
 export interface HubOptions {
   store: HubStore
@@ -38,7 +40,7 @@ export interface ViewerFloor {
 const MIN_SECRET = 32
 
 export function createHub(o: HubOptions) {
-  if (!o.secret || o.secret.length < MIN_SECRET) throw new Error(`hub 主金鑰至少 ${MIN_SECRET} 字（HUB_SECRET）`)
+  if (!o.secret || o.secret.length < MIN_SECRET) throw new Error(tr(HUB_DEV, getLocale())('secretShort', { n: MIN_SECRET }))
   const store = o.store
   const now = () => (o.clock ?? (() => new Date()))()
   const sessionMs = (o.sessionHours ?? 12) * 3600_000

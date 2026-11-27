@@ -5,10 +5,16 @@
  *   信箱、電話（台灣手機／市話、國際碼）、身分證、卡號、帳號長數字、會員編號、uuid、LINE id、單號（專案可加前綴）、
  *   網址參數、金鑰樣式、引號或冒號後的人名。換完還像個資（looksLikePii）就整則不存。
  */
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type MemoryKind = 'lesson' | 'fact' | 'preference' | 'pitfall'
 export const MEMORY_KINDS: MemoryKind[] = ['lesson', 'fact', 'preference', 'pitfall']
 export const MEMORY_KIND_LABEL: Record<MemoryKind, string> = { lesson: '教訓', fact: '事實', preference: '老闆偏好', pitfall: '踩過的坑' }
+export const MEMORY_KIND_LABEL_EN: Record<MemoryKind, string> = { lesson: 'Lesson', fact: 'Fact', preference: 'Owner preference', pitfall: 'Pitfall' }
+export function memoryKindLabel(kind: MemoryKind, locale: Locale = 'zh-TW'): string {
+  return (locale === 'en' ? MEMORY_KIND_LABEL_EN : MEMORY_KIND_LABEL)[kind] ?? kind
+}
 export const MEMORY_MAX_CHARS = 200
 /** 規劃時最多放幾則 */
 export const MEMORY_PICK = 8
@@ -20,7 +26,16 @@ export const MEMORY_ACTIVE_CAP = 60
 export interface ScrubOptions {
   /** 專案的單號前綴（例：['ORD', 'INV']）：後面接 4 位以上數字就換成 [單號] */
   orderPrefixes?: string[]
+  /** 換上去的記號用哪種語言（預設 zh-TW：[信箱]；en：[email]） */
+  locale?: Locale
 }
+
+/** 英文版的記號 */
+const TOKEN_EN: Record<string, string> = {
+  '[金鑰]': '[key]', '[連線字串]': '[connection string]', '[參數]': '[param]', '[信箱]': '[email]', '[編號]': '[id]',
+  '[身分證]': '[national id]', '[電話]': '[phone]', '[卡號]': '[card]', '[會員]': '[member]', '[單號]': '[order no]', '[某人]': '[someone]',
+}
+const tokenEn = (to: string) => Object.entries(TOKEN_EN).reduce((s, [zh, en]) => s.split(zh).join(en), to)
 
 const BASE_RULES: { re: RegExp; to: string }[] = [
   // 金鑰樣式（先換，免得被當成長數字或網址）
@@ -50,6 +65,9 @@ const TAIL_RULES: { re: RegExp; to: string }[] = [
   { re: /(會員|玩家|客人|客戶|買家|賣家|用戶|使用者|暱稱|收件人|聯絡人)\s*[「『"“][^」』"”]{1,20}[」』"”]/g, to: '$1[某人]' },
   // 冒號後的名字：收件人：王小明
   { re: /(收件人|姓名|本名|聯絡人)\s*[:：]\s*[一-鿿]{2,4}/g, to: '$1：[某人]' },
+  // 英文：customer "Alice"、recipient: John Smith
+  { re: /\b(member|player|customer|client|buyer|seller|user|nickname|recipient|contact)\s*["“'‘][^"”'’]{1,20}["”'’]/gi, to: '$1 [某人]' },
+  { re: /\b(recipient|full name|real name|contact|name)\s*:\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}/g, to: '$1: [某人]' },
 ]
 
 function orderRule(prefixes: string[]): { re: RegExp; to: string } | null {
@@ -64,10 +82,12 @@ export function scrubPii(text: string, o: ScrubOptions = {}): { text: string; hi
   let hits = 0
   const order = orderRule(o.orderPrefixes ?? [])
   const rules = [...BASE_RULES, ...(order ? [order] : []), ...TAIL_RULES]
+  const en = o.locale === 'en'
   for (const r of rules) {
+    const to = en ? tokenEn(r.to) : r.to
     out = out.replace(r.re, (...m) => {
       hits++
-      return r.to.replace('$1', String(m[1] ?? ''))
+      return to.replace('$1', String(m[1] ?? ''))
     })
   }
   return { text: out, hits }
@@ -102,9 +122,9 @@ export function prepareMemoryText(raw: string, o: ScrubOptions = {}): { ok: true
 }
 
 /** 一句話（recordWork 的 summary、對外的摘要）用：去個資，換完還像個資就整句換成安全的字 */
-export function safeSummary(text: string, fallback = '（內容含個資，已省略）', o: ScrubOptions = {}): { text: string; scrubbed: number; dropped: boolean } {
+export function safeSummary(text: string, fallback?: string, o: ScrubOptions = {}): { text: string; scrubbed: number; dropped: boolean } {
   const s = scrubPii(String(text ?? ''), o)
-  if (looksLikePii(s.text)) return { text: fallback, scrubbed: s.hits, dropped: true }
+  if (looksLikePii(s.text)) return { text: fallback ?? tr(M, o.locale ?? 'zh-TW')('piiDropped'), scrubbed: s.hits, dropped: true }
   return { text: s.text, scrubbed: s.hits, dropped: false }
 }
 
@@ -228,17 +248,18 @@ export function notableReasons(i: NotableInput): NotableReason[] {
 const cut = (s: string | null | undefined, n: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 
 /** 不叫 AI 時寫的那一則（每個原因一句；最多 2 則） */
-export function ruleLessons(task: { type: string; title: string }, reasons: NotableReason[], i: NotableInput): { kind: MemoryKind; text: string }[] {
+export function ruleLessons(task: { type: string; title: string }, reasons: NotableReason[], i: NotableInput, locale: Locale = 'zh-TW'): { kind: MemoryKind; text: string }[] {
+  const msg = tr(M, locale)
   const t = cut(task.title, 40)
   const out: { kind: MemoryKind; text: string }[] = []
   for (const r of reasons) {
-    if (r === 'needed_tool') out.push({ kind: 'pitfall', text: `「${t}」這類任務現有工具做不到，要先請技術長補工具（${cut(i.summary, 60)}）` })
-    else if (r === 'handed') out.push({ kind: 'lesson', text: `「${t}」不是自己做得完的，被營運長改派給別人；下次先看誰的工具做得到再派` })
-    else if (r === 'not_owner_matter') out.push({ kind: 'preference', text: `「${t}」這種事不用送老闆，自己處理或派給做得到的人（老闆：錢以外不要問）` })
-    else if (r === 'check_blocked') out.push({ kind: 'pitfall', text: `「${t}」的產出沒通過檢查（${cut(i.summary, 60)}）；下次寫之前先對照現況與決定紀錄` })
-    else if (r === 'failed_then_ok') out.push({ kind: 'pitfall', text: `「${t}」第一次失敗（${cut(i.lastError, 60)}），重試才成功；遇到同樣的錯先照第二次的做法` })
-    else if (r === 'tool_built') out.push({ kind: 'fact', text: `「${t}」缺的工具技術長補好了，之後同類任務可以直接用自己的工具做` })
-    else if (r === 'rerouted') out.push({ kind: 'lesson', text: `「${t}」要派給做得到的同事才做完；下次直接派給他` })
+    if (r === 'needed_tool') out.push({ kind: 'pitfall', text: msg('lNeededTool', { t, s: cut(i.summary, 60) }) })
+    else if (r === 'handed') out.push({ kind: 'lesson', text: msg('lHanded', { t }) })
+    else if (r === 'not_owner_matter') out.push({ kind: 'preference', text: msg('lNotOwner', { t }) })
+    else if (r === 'check_blocked') out.push({ kind: 'pitfall', text: msg('lCheckBlocked', { t, s: cut(i.summary, 60) }) })
+    else if (r === 'failed_then_ok') out.push({ kind: 'pitfall', text: msg('lFailedThenOk', { t, e: cut(i.lastError, 60) }) })
+    else if (r === 'tool_built') out.push({ kind: 'fact', text: msg('lToolBuilt', { t }) })
+    else if (r === 'rerouted') out.push({ kind: 'lesson', text: msg('lRerouted', { t }) })
     if (out.length >= 2) break
   }
   return out

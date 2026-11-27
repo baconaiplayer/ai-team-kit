@@ -17,6 +17,8 @@ import type { AgentCore, RecordWorkResult } from '../agentCore/core'
 import { toJson } from '../agentCore/core'
 import type { Json } from '../store/types'
 import { mondayIn, windowStartIso, ymdIn, type RecordWindow } from '../time'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export interface DutyJob {
   key: string
@@ -37,6 +39,8 @@ export interface DutyJob {
 
 export type DutyStatus = 'ok' | 'off' | 'none' | 'cron_only'
 export const DUTY_STATUS_LABEL: Record<DutyStatus, string> = { ok: '有人負責', off: '負責人下班中', none: '沒人負責', cron_only: '只有排程沒人看' }
+export const DUTY_STATUS_LABEL_EN: Record<DutyStatus, string> = { ok: 'Covered', off: 'Owner is off duty', none: 'Nobody owns it', cron_only: 'Only a schedule, nobody watching' }
+export const dutyStatusLabel = (s: DutyStatus, locale: Locale = 'zh-TW') => (locale === 'en' ? DUTY_STATUS_LABEL_EN : DUTY_STATUS_LABEL)[s]
 
 export interface DutyArea {
   id: string
@@ -85,17 +89,48 @@ export const CORE_DUTY_AREAS: DutyArea[] = [
   { id: 'owner_decisions', group: '管理與制度', name: '待確認的決定', owner: null, helpers: ['coo'], how: '只有錢和五種授權送老闆', manual: '老闆決定（刻意留給老闆）' },
 ]
 
+/** 核心排程與職責總表的英文版（key、負責人、算法不變） */
+const CORE_JOB_EN: Record<string, Pick<DutyJob, 'label' | 'render'>> = {
+  inbox: { label: 'Inbox sweep', render: (t) => `Inbox handled ${num(t.tasks)} tasks` },
+  nightly_tests: { label: 'Nightly tests', render: (t) => (num(t.failed) ? `Nightly tests: ${num(t.failed)} failed` : 'Nightly tests all passed') },
+  pm_daily: { label: 'PM daily planning', render: (t) => `Opened ${num(t.made)} PM daily tasks` },
+  local_dev: { label: 'Local dev worker', render: (t) => `Local dev finished ${num(t.done)} tasks` },
+  backup: { label: 'Daily backup', render: (t) => `Backup done (${num(t.files)} files)` },
+  content_audit: { label: 'Weekly public content audit', render: (t) => `Audited public content, opened ${num(t.opened)} fix tickets` },
+  memory_tidy: { label: 'Weekly memory tidy-up', render: (t) => `Tidied agent memory, merged ${num(t.merged)} notes` },
+}
+const CORE_AREA_EN: Record<string, Pick<DutyArea, 'group' | 'name' | 'how' | 'manual'>> = {
+  ai_team: { group: 'Management', name: 'AI team inbox', how: 'Swept every 15 minutes: overdue or failed tasks go to the COO, missing tools go to the CTO', manual: '' },
+  testing: { group: 'Tech & release', name: 'Automated tests', how: 'Tests run on every push and nightly; a red result opens a fix ticket for the CTO', manual: '' },
+  planning: { group: 'Management', name: 'Product planning', how: 'Fills the next 4 periods of plans every day, follows up on overdue work, reviews each period', manual: '' },
+  development: { group: 'Tech & release', name: 'Development & tools', how: 'Missing tools and red tests are queued for the local dev worker, written on the subscription and committed locally', manual: 'The owner decides releases' },
+  quality: { group: 'Management', name: 'Cross-review & memory tidy-up', how: 'Managers review PM plans daily and public content is audited weekly; mismatches are rewritten automatically (at most 2 times in 24 hours, then handed to the manager); agent memory is tidied weekly', manual: '' },
+  operations: { group: 'Tech & release', name: 'Backup & monitoring', how: 'Daily backup to cloud drive; a stopped schedule opens a ticket', manual: '' },
+  release: { group: 'Tech & release', name: 'Release', how: 'Release only when the owner says so', manual: 'The owner decides when to release (left to the owner on purpose)' },
+  owner_decisions: { group: 'Management', name: 'Approvals', how: 'Only money and the five owner-authority kinds go to the owner', manual: 'The owner decides (left to the owner on purpose)' },
+}
+
+/** 照語言取核心排程 */
+export function coreDutyJobs(locale: Locale = 'zh-TW'): DutyJob[] {
+  return locale === 'en' ? CORE_DUTY_JOBS.map((j) => ({ ...j, ...(CORE_JOB_EN[j.key] ?? {}) })) : CORE_DUTY_JOBS
+}
+/** 照語言取核心職責總表 */
+export function coreDutyAreas(locale: Locale = 'zh-TW'): DutyArea[] {
+  return locale === 'en' ? CORE_DUTY_AREAS.map((a) => ({ ...a, ...(CORE_AREA_EN[a.id] ?? {}) })) : CORE_DUTY_AREAS
+}
+
 /** 健康判斷（純函式）：summary＝dutyRunSummary（每支排程最後一次＋近 24 小時失敗數） */
-export function jobProblems(jobs: DutyJob[], summary: Record<string, { last_at: string; ok: boolean; error: string | null; fails: number }>, now = Date.now(), recordedFailures: Record<string, number> = {}): JobProblem[] {
+export function jobProblems(jobs: DutyJob[], summary: Record<string, { last_at: string; ok: boolean; error: string | null; fails: number }>, now = Date.now(), recordedFailures: Record<string, number> = {}, locale: Locale = 'zh-TW'): JobProblem[] {
+  const t = tr(M, locale)
   const out: JobProblem[] = []
   for (const j of jobs) {
     const s = summary[j.key]
     const push = (reason: JobProblem['reason'], detail: string) => out.push({ key: j.key, owner: j.owner, label: j.label, reason, detail })
     const fails = (s?.fails ?? 0) + num(recordedFailures[j.key])
-    if (!s && !num(recordedFailures[j.key])) { push('never', '從來沒有跑過的紀錄'); continue }
-    if (s && !s.ok) push('failed', `最後一次失敗：${String(s.error ?? '').slice(0, 160)}`)
-    else if (s && now - Date.parse(s.last_at) > j.maxGapHours * 3600_000) push('stale', `已經 ${Math.round((now - Date.parse(s.last_at)) / 3600_000)} 小時沒跑（應該 ${j.maxGapHours} 小時內）`)
-    else if (fails > 0) push('errors', `近 24 小時有 ${fails} 次沒做成`)
+    if (!s && !num(recordedFailures[j.key])) { push('never', t('never')); continue }
+    if (s && !s.ok) push('failed', t('lastFailed', { err: String(s.error ?? '').slice(0, 160) }))
+    else if (s && now - Date.parse(s.last_at) > j.maxGapHours * 3600_000) push('stale', t('stale', { h: Math.round((now - Date.parse(s.last_at)) / 3600_000), max: j.maxGapHours }))
+    else if (fails > 0) push('errors', t('errors', { n: fails }))
   }
   return out
 }
@@ -108,18 +143,19 @@ export function dutyStatus(area: DutyArea, enabled: (agentId: string) => boolean
 }
 
 /** 職責總表的設定錯誤：員工不存在、排程的負責人沒有那個動作、排程對不到任何一塊 */
-export function dutyConfigProblems(core: Pick<AgentCore, 'getRole'>, jobs: DutyJob[], areas: DutyArea[]): string[] {
+export function dutyConfigProblems(core: Pick<AgentCore, 'getRole'>, jobs: DutyJob[], areas: DutyArea[], locale: Locale = 'zh-TW'): string[] {
+  const t = tr(M, locale)
   const out: string[] = []
   const ids = new Set(areas.map((a) => a.id))
   for (const a of areas) {
-    if (a.owner && !core.getRole(a.owner)) out.push(`「${a.name}」的負責人 ${a.owner} 不存在`)
-    for (const h of a.helpers) if (!core.getRole(h)) out.push(`「${a.name}」的協作者 ${h} 不存在`)
+    if (a.owner && !core.getRole(a.owner)) out.push(t('noOwner', { name: a.name, id: a.owner }))
+    for (const h of a.helpers) if (!core.getRole(h)) out.push(t('noHelper', { name: a.name, id: h }))
   }
   for (const j of jobs) {
     const r = core.getRole(j.owner)
-    if (!r) out.push(`排程「${j.label}」的負責人 ${j.owner} 不存在`)
-    else if (!r.tools[j.action]) out.push(`排程「${j.label}」記在 ${j.owner} 的 ${j.action}，但職位說明書沒列`)
-    if (!ids.has(j.area)) out.push(`排程「${j.label}」對不到職責總表的「${j.area}」`)
+    if (!r) out.push(t('jobNoOwner', { name: j.label, id: j.owner }))
+    else if (!r.tools[j.action]) out.push(t('jobNoTool', { name: j.label, id: j.owner, action: j.action }))
+    if (!ids.has(j.area)) out.push(t('jobNoArea', { name: j.label, area: j.area }))
   }
   return out
 }
@@ -138,8 +174,10 @@ export const ESCALATE_HOURS = 48
 export function createDutyWatch(o: DutyWatchOptions) {
   const core = o.core
   const store = core.store
-  const jobs = o.jobs ?? CORE_DUTY_JOBS
-  const areas = o.areas ?? CORE_DUTY_AREAS
+  const lang = core.project.locale
+  const t = tr(M, lang)
+  const jobs = o.jobs ?? coreDutyJobs(lang)
+  const areas = o.areas ?? coreDutyAreas(lang)
   const byKey = new Map(jobs.map((j) => [j.key, j]))
   const SRE = o.ids?.sre ?? 'sre'
   const CTO = o.ids?.cto ?? 'cto'
@@ -157,16 +195,16 @@ export function createDutyWatch(o: DutyWatchOptions) {
         const prev = (await store.listActions({ agentId: job.owner, action: job.action, since })).reverse().find((a) => a.status === 'failed' && (a.result as { job?: string } | null)?.job === key)
         if (prev) {
           const fails = (Number((prev.result as { fails?: number }).fails) || 1) + 1
-          await store.updateAction(prev.id, { summary: `${job.label}沒做成 ${fails} 次：${msg}`.slice(0, 300), result: toJson({ job: key, error: msg, fails }) })
+          await store.updateAction(prev.id, { summary: t('failedN', { label: job.label, n: fails, msg }).slice(0, 300), result: toJson({ job: key, error: msg, fails }) })
           return { status: 'aggregated', actionId: prev.id }
         }
-        return await core.recordWork(job.owner, job.action, `${job.label}沒做成：${msg}`, { failed: true, result: { job: key, error: msg, fails: 1 } })
+        return await core.recordWork(job.owner, job.action, t('failed1', { label: job.label, msg }), { failed: true, result: { job: key, error: msg, fails: 1 } })
       }
       let counts: Record<string, number> = {}
       try { counts = job.counts?.(result) ?? {} } catch { counts = {} }
       const any = Object.values(counts).some((v) => num(v) > 0)
       if (!any && !job.alwaysLog) return null
-      const render = job.render ?? (() => `${job.label}跑完了`)
+      const render = job.render ?? (() => t('ran', { label: job.label }))
       if (job.window) return await core.recordWork(job.owner, job.action, '', { aggregate: { window: job.window, counts, render }, result: { job: key } })
       return await core.recordWork(job.owner, job.action, render(counts), { result: { job: key, ...counts } })
     } catch {
@@ -182,7 +220,7 @@ export function createDutyWatch(o: DutyWatchOptions) {
   async function runDutyWatch(): Promise<{ ingested: number; problems: JobProblem[]; opened: string[]; closed: string[]; escalated: string[] }> {
     const rep = { ingested: 0, problems: [] as JobProblem[], opened: [] as string[], closed: [] as string[], escalated: [] as string[] }
     const runs = await store.listUnloggedDutyRuns(300)
-    for (const r of runs) await logDutyRun(r.job, r.result, r.ok ? undefined : (r.error || '沒做成'))
+    for (const r of runs) await logDutyRun(r.job, r.result, r.ok ? undefined : (r.error || t('notDone')))
     await store.markDutyRunsLogged(runs.map((r) => r.id), iso())
     rep.ingested = runs.length
 
@@ -194,7 +232,7 @@ export function createDutyWatch(o: DutyWatchOptions) {
       const k = (a.result as { job?: string } | null)?.job
       if (a.status === 'failed' && k && !summary[k]) recordedFailures[k] = (recordedFailures[k] ?? 0) + (Number((a.result as { fails?: number }).fails) || 1)
     }
-    rep.problems = jobProblems(jobs, summary, now().getTime(), recordedFailures)
+    rep.problems = jobProblems(jobs, summary, now().getTime(), recordedFailures, lang)
     const probs = new Map(rep.problems.map((p) => [p.key, p]))
     const open = await store.listTasks({ type: 'duty_job_alert', status: ['doing'], limit: 200 })
     for (const p of rep.problems) {
@@ -204,24 +242,24 @@ export function createDutyWatch(o: DutyWatchOptions) {
         continue
       }
       if (!core.getRole(p.owner)) continue
-      const { id } = await core.createTask({ createdBy: SRE, assignee: p.owner, type: 'duty_job_alert', start: true, dueHours: 24, title: `排程要看一下：${p.label}（${p.detail.slice(0, 60)}）`, payload: { job: p.key, reason: p.reason, detail: p.detail, checked_at: iso() }, ref: { type: 'duty_job', id: p.key } })
+      const { id } = await core.createTask({ createdBy: SRE, assignee: p.owner, type: 'duty_job_alert', start: true, dueHours: 24, title: t('alertTitle', { label: p.label, detail: p.detail.slice(0, 60) }), payload: { job: p.key, reason: p.reason, detail: p.detail, checked_at: iso() }, ref: { type: 'duty_job', id: p.key } })
       rep.opened.push(id)
     }
-    for (const t of open) {
-      const key = String(t.ref_id)
+    for (const task of open) {
+      const key = String(task.ref_id)
       if (!probs.has(key)) {
-        await store.updateTask(t.id, { status: 'done', finished_at: iso(), result: toJson({ summary: '排程恢復正常' }) })
-        rep.closed.push(t.id)
-        for (const fix of await store.listTasks({ type: 'duty_job_fix', status: ['todo', 'doing'], parentTaskId: t.id })) {
-          await store.updateTask(fix.id, { status: 'done', finished_at: iso(), result: toJson({ summary: '排程恢復正常' }) })
+        await store.updateTask(task.id, { status: 'done', finished_at: iso(), result: toJson({ summary: t('recovered') }) })
+        rep.closed.push(task.id)
+        for (const fix of await store.listTasks({ type: 'duty_job_fix', status: ['todo', 'doing'], parentTaskId: task.id })) {
+          await store.updateTask(fix.id, { status: 'done', finished_at: iso(), result: toJson({ summary: t('recovered') }) })
         }
         continue
       }
-      const age = now().getTime() - Date.parse(t.created_at)
-      if (age > ESCALATE_HOURS * 3600_000 && !(t.payload as { escalated?: string } | null)?.escalated && core.getRole(CTO)) {
+      const age = now().getTime() - Date.parse(task.created_at)
+      if (age > ESCALATE_HOURS * 3600_000 && !(task.payload as { escalated?: string } | null)?.escalated && core.getRole(CTO)) {
         const p = probs.get(key)!
-        const { id } = await core.createTask({ createdBy: t.assignee, assignee: CTO, type: 'duty_job_fix', parentTaskId: t.id, title: `修排程：${p.label}（兩天沒恢復）`, payload: { job: key, reason: p.reason, detail: p.detail, owner: t.assignee }, ref: { type: 'duty_job', id: key } })
-        await store.updateTask(t.id, { payload: toJson({ ...((t.payload as object) ?? {}), escalated: id }) })
+        const { id } = await core.createTask({ createdBy: task.assignee, assignee: CTO, type: 'duty_job_fix', parentTaskId: task.id, title: t('fixTitle', { label: p.label }), payload: { job: key, reason: p.reason, detail: p.detail, owner: task.assignee }, ref: { type: 'duty_job', id: key } })
+        await store.updateTask(task.id, { payload: toJson({ ...((task.payload as object) ?? {}), escalated: id }) })
         rep.escalated.push(id)
       }
     }
@@ -234,22 +272,22 @@ export function createDutyWatch(o: DutyWatchOptions) {
     for (const a of areas) if (a.owner && !enabled.has(a.owner)) { const r = core.getRole(a.owner); enabled.set(a.owner, r ? await core.isAgentEnabled(r) : false) }
     return areas.map((a) => {
       const status = dutyStatus(a, (id) => enabled.get(id) ?? false, jobs)
-      return { ...a, status, statusLabel: DUTY_STATUS_LABEL[status] }
+      return { ...a, status, statusLabel: dutyStatusLabel(status, lang) }
     })
   }
 
   /** 例行檢查：這期還沒開就開（員工開關關著不開，免得堆單）。回開了幾張 */
   async function ensureReviewTasks(): Promise<string[]> {
-    const t = now().getTime()
+    const ms = now().getTime()
     const tz = core.project.timezone
-    const day = ymdIn(tz, t)
+    const day = ymdIn(tz, ms)
     const made: string[] = []
     for (const r of o.reviews ?? []) {
-      if (r.when && !r.when(t)) continue
+      if (r.when && !r.when(ms)) continue
       const role = core.getRole(r.agent)
       if (!role || !(await core.isAgentEnabled(role))) continue
-      const period = r.cadence === 'daily' ? day : r.cadence === 'weekly' ? mondayIn(tz, t) : r.cadence === 'monthly' ? day.slice(0, 7) : 'once'
-      if (r.cadence === 'weekly' && mondayIn(tz, t) !== day) continue
+      const period = r.cadence === 'daily' ? day : r.cadence === 'weekly' ? mondayIn(tz, ms) : r.cadence === 'monthly' ? day.slice(0, 7) : 'once'
+      if (r.cadence === 'weekly' && mondayIn(tz, ms) !== day) continue
       const key = `${r.type}|${period}`
       if ((await store.listTasks({ refType: 'duty_review', refId: key, limit: 1 })).length) continue
       const { id } = await core.createTask({ createdBy: SRE, assignee: r.agent, type: r.type, title: r.title(period), ref: { type: 'duty_review', id: key } })
@@ -258,7 +296,7 @@ export function createDutyWatch(o: DutyWatchOptions) {
     return made
   }
 
-  return { logDutyRun, recordRun, runDutyWatch, dutyTable, ensureReviewTasks, configProblems: () => dutyConfigProblems(core, jobs, areas), jobs, areas }
+  return { logDutyRun, recordRun, runDutyWatch, dutyTable, ensureReviewTasks, configProblems: () => dutyConfigProblems(core, jobs, areas, lang), jobs, areas }
 }
 
 export type DutyWatch = ReturnType<typeof createDutyWatch>

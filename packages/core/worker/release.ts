@@ -20,6 +20,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { changeRisk } from '../release/risk'
 import { acquireLock, changedPaths, cleanEnv, git, loadConfig, runProcess, type Env } from './common'
+import { tr } from '../i18n'
+import { M, workerLocale } from './messages'
 
 export type ReleasePhase = 'auto' | 'release' | 'makeup' | 'hotfix' | 'prd'
 
@@ -35,7 +37,7 @@ export async function listCommits(repo: string, base: string, head: string, env:
   for (const sha of shas) {
     const msg = await git(repo, ['show', '-s', '--format=%B', sha], env)
     const files = (await git(repo, ['-c', 'core.quotepath=false', 'show', '--name-only', '--format=', sha], env)).split('\n').filter(Boolean)
-    const r = changeRisk(files, rules)
+    const r = changeRisk(files, rules, workerLocale(env))
     out.push({
       sha, title: msg.split('\n')[0].slice(0, 200), files, risk: files.length ? r.risk : 'low', reasons: files.length ? r.reasons : [],
       taskIds: [...msg.matchAll(new RegExp(`^${p}-Task:\\s*([0-9a-f-]{36})\\s*$`, 'gim'))].map((m) => m[1].toLowerCase()),
@@ -48,6 +50,7 @@ export async function listCommits(repo: string, base: string, head: string, env:
 export async function runReleaseOnce(o: { env?: Env; phase?: ReleasePhase; dry?: boolean; fetch?: typeof fetch; log?: (s: string) => void; now?: () => Date } = {}): Promise<{ outcome: string; detail?: string }> {
   const env = loadConfig(o.env ?? process.env, 'KIT_RELEASE_ENV')
   const phase = o.phase ?? 'auto'
+  const t = tr(M, workerLocale(env))
   const dry = !!o.dry
   const relDir = env.KIT_RELEASE_DIR || join(homedir(), '.ai-team-kit', 'release')
   mkdirSync(join(relDir, 'logs'), { recursive: true })
@@ -58,16 +61,16 @@ export async function runReleaseOnce(o: { env?: Env; phase?: ReleasePhase; dry?:
   log(`== ${now().toISOString()} ${phase}${dry ? ' (dry)' : ''}`)
 
   const repo = env.KIT_RELEASE_REPO
-  if (!repo) { log('要設 KIT_RELEASE_REPO（專案目錄）'); return { outcome: 'error' } }
-  if (!env.KIT_API_BASE || !env.KIT_CRON_SECRET) { log('要設 KIT_API_BASE 與 KIT_CRON_SECRET'); return { outcome: 'error' } }
+  if (!repo) { log(t('needRelRepo')); return { outcome: 'error' } }
+  if (!env.KIT_API_BASE || !env.KIT_CRON_SECRET) { log(t('needApi')); return { outcome: 'error' } }
   const DEV = env.KIT_DEV_BRANCH || 'dev'
   const MAIN = env.KIT_MAIN_BRANCH || 'main'
   const PREFIX = env.KIT_TRAILER_PREFIX || 'Team'
   const PRD = env.KIT_PRD_PATH || 'docs/spec/prd.html'
 
-  if (existsSync(join(relDir, 'PAUSE'))) { log(`暫停中（${join(relDir, 'PAUSE')}）`); return { outcome: 'paused' } }
+  if (existsSync(join(relDir, 'PAUSE'))) { log(t('paused', { s: join(relDir, 'PAUSE') })); return { outcome: 'paused' } }
   const release = acquireLock(relDir, 90 * 60_000)
-  if (!release) { log('上一輪還在跑'); return { outcome: 'locked' } }
+  if (!release) { log(t('locked')); return { outcome: 'locked' } }
   const f = o.fetch ?? fetch
   const api = async (body: Record<string, unknown>) => {
     const r = await f(`${env.KIT_API_BASE!.replace(/\/+$/, '')}/api/cron/site-release`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': env.KIT_CRON_SECRET! }, body: JSON.stringify(body), signal: AbortSignal.timeout(60_000) })
@@ -80,51 +83,51 @@ export async function runReleaseOnce(o: { env?: Env; phase?: ReleasePhase; dry?:
   const mark = (k: string) => { if (!dry) writeFileSync(stampFile(k), '') }
 
   try {
-    if ((await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).trim() !== DEV) { log(`目前分支不是 ${DEV}，不動`); return { outcome: 'wrong_branch' } }
-    try { await git(repo, ['fetch', '-q', 'origin'], env, { network: true }) } catch (e) { log(`git fetch 失敗：${(e as Error).message}`); return { outcome: 'error' } }
+    if ((await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).trim() !== DEV) { log(t('notOnBranch', { s: DEV })); return { outcome: 'wrong_branch' } }
+    try { await git(repo, ['fetch', '-q', 'origin'], env, { network: true }) } catch (e) { log(t('fetchFailed', { s: (e as Error).message })); return { outcome: 'error' } }
     let status: Record<string, unknown>
-    try { status = await api({ action: 'status' }) } catch { log('後台 status 打不到'); return { outcome: 'error' } }
+    try { status = await api({ action: 'status' }) } catch { log(t('statusUnreachable')); return { outcome: 'error' } }
     const releaseNow = status.releaseDayNow as string | null
 
     const doPush = async (mode: 'release' | 'makeup' | 'hotfix'): Promise<boolean> => {
       const commits = await listCommits(repo, `origin/${MAIN}`, `origin/${DEV}`, env, PREFIX)
       const p = await api({ action: 'plan', mode, commits })
       const plan = (p.plan ?? {}) as { blocked?: string[]; include?: unknown[]; defer?: unknown[]; toSchedule?: unknown[]; pushedHigh?: unknown[]; push?: { sha: string; full?: boolean } | null }
-      log(`判斷：${JSON.stringify(plan.blocked ?? [])}｜上線 ${JSON.stringify(plan.include ?? [])}｜延期 ${JSON.stringify(plan.defer ?? [])}`)
-      if (dry) { log(`（dry）推：${plan.push ? plan.push.sha : '不推'}`); return true }
+      log(t('plan', { blocked: JSON.stringify(plan.blocked ?? []), include: JSON.stringify(plan.include ?? []), defer: JSON.stringify(plan.defer ?? []) }))
+      if (dry) { log(t('dryPush', { sha: plan.push ? plan.push.sha : null })); return true }
       let pushed = ''
       let err = ''
       let deployed: unknown = []
       if (plan.push) {
         try {
           if (plan.push.full) { await git(repo, ['push', '-q', 'origin', `origin/${DEV}:refs/heads/${MAIN}`], env, { network: true }); pushed = (await git(repo, ['rev-parse', `origin/${DEV}`], env)).trim() }
-          else { if (!/^[0-9a-f]{7,40}$/i.test(plan.push.sha)) throw new Error(`sha 不合法：${plan.push.sha}`); await git(repo, ['push', '-q', 'origin', `${plan.push.sha}:refs/heads/${MAIN}`], env, { network: true }); pushed = plan.push.sha }
-        } catch (e) { err = `推 ${MAIN} 失敗：${(e as Error).message}` }
+          else { if (!/^[0-9a-f]{7,40}$/i.test(plan.push.sha)) throw new Error(t('badSha', { s: plan.push.sha })); await git(repo, ['push', '-q', 'origin', `${plan.push.sha}:refs/heads/${MAIN}`], env, { network: true }); pushed = plan.push.sha }
+        } catch (e) { err = t('pushFailed', { branch: MAIN, s: (e as Error).message }) }
         if (pushed && env.KIT_RELEASE_DEPLOY_HOOK) {
           const h = await runProcess(env.KIT_RELEASE_DEPLOY_HOOK, [pushed], { cwd: repo, env: cleanEnv(env), timeoutMs: 30 * 60_000 })
           try { deployed = JSON.parse(h.stdout || '[]') } catch { deployed = [] }
         }
       }
       await api({ action: 'report', mode: (p.mode as string) ?? mode, releaseDate: p.releaseDate ?? null, pushedSha: pushed || null, include: plan.include ?? [], defer: plan.defer ?? [], toSchedule: plan.toSchedule ?? [], high: plan.pushedHigh ?? [], deployed, error: err || null })
-        .catch(() => log('回報失敗'))
+        .catch(() => log(t('reportFailedRel')))
       if (err) log(err)
       return !!pushed || !plan.push
     }
 
     const doPrd = async (): Promise<boolean> => {
       const file = join(repo, PRD)
-      if (!existsSync(file)) { log(`沒有 PRD（${PRD}）`); return true }
-      if ((await changedPaths(repo, env, [PRD])).size) { log('PRD 有沒 commit 的改動，這次不產生'); return true }
+      if (!existsSync(file)) { log(t('noPrd', { s: PRD })); return true }
+      if ((await changedPaths(repo, env, [PRD])).size) { log(t('prdDirty')); return true }
       const r = await api({ action: 'prd', html: readFileSync(file, 'utf8') })
       const html = typeof r.html === 'string' ? r.html : ''
       if (!html) return true
-      if (dry) { log('（dry）PRD 會更新'); return true }
+      if (dry) { log(t('dryPrd')); return true }
       writeFileSync(file, html)
-      if (!(await changedPaths(repo, env, [PRD])).size) { log('PRD 路線沒變'); return true }
+      if (!(await changedPaths(repo, env, [PRD])).size) { log(t('prdSame')); return true }
       const msgFile = join(relDir, 'state', 'prd.msg')
-      writeFileSync(msgFile, `PRD 開發路線每日更新\n\n${PREFIX}-Release: prd\n`)
+      writeFileSync(msgFile, `${t('prdCommitMsg')}\n\n${PREFIX}-Release: prd\n`)
       await git(repo, ['commit', '--no-verify', '-q', '-F', msgFile, '--', PRD], env)
-      log('PRD 路線已 commit')
+      log(t('prdCommitted'))
       return true
     }
 
@@ -136,7 +139,7 @@ export async function runReleaseOnce(o: { env?: Env; phase?: ReleasePhase; dry?:
     if (!releaseNow) await doPush('hotfix')
     return { outcome: 'hotfix' }
   } catch (e) {
-    log(`出錯：${(e as Error).message}`)
+    log(t('error', { s: (e as Error).message }))
     return { outcome: 'error', detail: (e as Error).message }
   } finally {
     release()

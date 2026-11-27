@@ -15,6 +15,8 @@ import { createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import type { AgentCore } from '../agentCore/core'
 import { decide, fromApprovalRow, isDecider, type DecideAction } from '../owner'
 import { secretMatches } from '../secret'
+import { tr } from '../i18n'
+import { M } from './messages'
 
 export type ChatChannel = 'telegram' | 'line' | 'slack' | (string & {})
 
@@ -42,9 +44,10 @@ const LOCK_MS = 3600_000
 
 // 開頭是決定詞、後面接空白／標點或結束（「好的謝謝」不算同意；「駁回，先換貨」算駁回）
 const LEAD = (words: string) => new RegExp(`^(${words})(?=$|[\\s，,。.！!：:])[\\s，,。.！!：:]*(.*)$`, 'i')
-const APPROVE = LEAD('同意|核准|可以|ok|okay|yes|approve|approved')
-const REJECT = LEAD('駁回|不同意|不要|不行|no|reject|rejected')
-const REVISE = LEAD('退回修改|退回|修改|revise')
+// 不管專案語言，中英文都認得
+const APPROVE = LEAD('同意|核准|可以|ok|okay|yes|y|approve|approved|sure|go ahead|lgtm')
+const REJECT = LEAD('駁回|不同意|不要|不行|no|n|nope|reject|rejected|deny|decline')
+const REVISE = LEAD('退回修改|退回|修改|revise|send back|needs changes|rework')
 
 export interface ParsedReply {
   kind: 'decide' | 'bind' | 'detail' | 'help' | 'unknown'
@@ -57,7 +60,10 @@ export interface ParsedReply {
 /** 抓待確認編號：「【待確認 ABC123】」或文字裡單獨的 6 碼英數 */
 export function codeIn(text: string | null | undefined): string | null {
   if (!text) return null
-  const m = text.match(/【待確認\s*([A-Z0-9]{6})】/i) ?? text.match(/(?:^|[\s#：:])([A-F0-9]{6})(?=$|[\s，,。.！!])/i)
+  const m =
+    text.match(/【待確認\s*([A-Z0-9]{6})】/i) ??
+    text.match(/\[Approval\s*([A-Z0-9]{6})\]/i) ??
+    text.match(/(?:^|[\s#：:])([A-F0-9]{6})(?=$|[\s，,。.！!])/i)
   return m ? m[1].toUpperCase() : null
 }
 
@@ -66,8 +72,8 @@ export function parseChatReply(text: string, replyToText?: string | null): Parse
   const t = text.trim().replace(/\s+/g, ' ')
   const bind = t.match(/^\/?(?:bind|綁定)\s+(\d{6})$/i)
   if (bind) return { kind: 'bind', bindCode: bind[1] }
-  if (/^\/?(help|start|說明|怎麼用)$/i.test(t)) return { kind: 'help' }
-  const det = t.match(/^\/?(詳情|detail|details)(?=$|[\s，,：:])(.*)$/i)
+  if (/^\/?(help|start|說明|怎麼用|how)$/i.test(t)) return { kind: 'help' }
+  const det = t.match(/^\/?(詳情|detail|details|info)(?=$|[\s，,：:])(.*)$/i)
   if (det) return { kind: 'detail', code: codeIn(det[2]) ?? codeIn(replyToText) }
   const rj = t.match(REJECT)
   const rv = rj ? null : t.match(REVISE)
@@ -76,7 +82,7 @@ export function parseChatReply(text: string, replyToText?: string | null): Parse
   if (!action) return { kind: 'unknown' }
   let restText = ((rj ?? rv ?? ap)![2] ?? '').trim()
   let code = codeIn(restText)
-  if (code) restText = restText.replace(new RegExp(`【待確認\\s*${code}】|#?${code}`, 'i'), '').trim()
+  if (code) restText = restText.replace(new RegExp(`【待確認\\s*${code}】|\\[Approval\\s*${code}\\]|#?${code}`, 'i'), '').trim()
   code = code ?? codeIn(replyToText)
   return { kind: 'decide', action, code, note: restText.replace(/^[，,：:\s]+/, '').trim() }
 }
@@ -90,6 +96,7 @@ export interface ChatDeps {
 
 export function createChatApprovals(d: ChatDeps) {
   const { core } = d
+  const t = tr(M, core.project.locale)
   const store = core.store
   const now = d.now ?? core.now
 
@@ -104,7 +111,7 @@ export function createChatApprovals(d: ChatDeps) {
 
   /** 後台給決定人產一次性綁定碼（10 分鐘內在聊天軟體打「/bind 123456」） */
   async function createBindCode(username: string): Promise<{ ok: true; code: string; expiresAt: string } | { ok: false; message: string }> {
-    if (!isDecider(core.project.deciders, username)) return { ok: false, message: `${username} 不是這個專案的決定人` }
+    if (!isDecider(core.project.deciders, username)) return { ok: false, message: t('notDecider', { user: username }) }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
     const expiresAt = new Date(now().getTime() + CODE_TTL_MS).toISOString()
     await store.setSetting(SYS, codeKey(code), { username, expires_at: expiresAt }, username)
@@ -121,38 +128,38 @@ export function createChatApprovals(d: ChatDeps) {
     await store.setSetting(SYS, failKey(channel, userId), n >= MAX_FAILS ? { n: 0, until: new Date(now().getTime() + LOCK_MS).toISOString() } : { n, until: null }, SYS)
   }
 
-  const HELP = '回覆待確認那則訊息：「同意」、「駁回 原因」、「退回 要改哪裡」；或打「同意 ABC123」。看詳情打「詳情 ABC123」。'
+  const HELP = t('help')
 
   /** 處理一則訊息，回要回覆的字（null＝不回，例如沒綁定的陌生人講閒話） */
   async function handle(m: ChatMessage): Promise<string | null> {
     const p = parseChatReply(m.text, m.replyToText)
-    if (await locked(m.channel, m.userId)) return p.kind === 'unknown' ? null : '錯太多次，1 小時後再試。'
+    if (await locked(m.channel, m.userId)) return p.kind === 'unknown' ? null : t('locked')
 
     if (p.kind === 'bind') {
       const row = await store.getSetting(SYS, codeKey(p.bindCode!))
       const v = row?.value as { username?: string; expires_at?: string; used_at?: string } | null
       if (!v?.username || v.used_at || !v.expires_at || Date.parse(v.expires_at) < now().getTime() || !isDecider(core.project.deciders, v.username)) {
         await addFail(m.channel, m.userId)
-        return '綁定碼不對或過期了，到後台重新產一組。'
+        return t('badBindCode')
       }
       await store.setSetting(SYS, codeKey(p.bindCode!), { ...v, used_at: now().toISOString(), used_by: `${m.channel}:${m.userId}` }, v.username)
       await store.setSetting(SYS, bindKey(m.channel, m.userId), { username: v.username, bound_at: now().toISOString() }, v.username)
-      return `綁定好了：之後這個帳號回覆待確認就算 ${v.username} 的決定。`
+      return t('bound', { user: v.username })
     }
 
     const by = await deciderOf(m.channel, m.userId)
     if (!by) {
       if (p.kind === 'unknown') return null
       await addFail(m.channel, m.userId)
-      return '這個聊天帳號還沒綁定決定人：到後台產綁定碼，再打「/bind 綁定碼」。'
+      return t('notBound')
     }
     if (p.kind === 'help' || p.kind === 'unknown') return p.kind === 'help' ? HELP : null
 
-    if (!p.code) return `是哪一件？請直接回覆那則待確認，或寫出編號（例：同意 ABC123）。`
+    if (!p.code) return t('whichOne')
     const ap = await core.findPendingApproval(p.code)
     if (!ap) {
       const any = await core.findApprovalByCode(p.code)
-      return any ? `【${p.code}】已經處理過了（${any.status}）。` : `找不到待確認 ${p.code}。`
+      return any ? t('handled', { code: p.code, status: any.status }) : t('notFound', { code: p.code })
     }
 
     if (p.kind === 'detail') {
@@ -162,17 +169,17 @@ export function createChatApprovals(d: ChatDeps) {
       const follow = input.followup as { action?: string; input?: unknown } | undefined
       const what = follow?.action ? `${follow.action} ${JSON.stringify(follow.input ?? {})}` : `${ap.action} ${JSON.stringify(rest)}`
       return [
-        `【待確認 ${ap.short_code}】${dec?.title ?? ap.summary}`,
-        dec ? `為什麼：${dec.why}\n同意後：${dec.effect}\n範圍：${dec.scope}\n可撤回：${dec.revertible ? '可以' : '不行'}` : '',
-        ap.estimated_cost ? `預估金額：${ap.estimated_cost}` : '',
-        `實際會執行：${what.slice(0, 600)}`,
-        `到期：${ap.expires_at}`,
+        t('detailHead', { code: ap.short_code, title: dec?.title ?? ap.summary }),
+        dec ? t('detailBody', dec) : '',
+        ap.estimated_cost ? t('detailCost', { cost: String(ap.estimated_cost) }) : '',
+        t('detailRun', { what: what.slice(0, 600) }),
+        t('detailExpires', { at: String(ap.expires_at) }),
       ].filter(Boolean).join('\n')
     }
 
     const r = await decide(core, ap.id, p.action!, p.note ?? '', by)
-    const label = p.action === 'approve' ? '同意' : p.action === 'reject' ? '駁回' : '退回'
-    return `【${label} ${ap.short_code}】${r.message}`
+    const label = t(p.action === 'approve' ? 'labelApprove' : p.action === 'reject' ? 'labelReject' : 'labelRevise')
+    return t('result', { label, code: ap.short_code, msg: r.message })
   }
 
   return { handle, createBindCode, deciderOf, help: HELP }

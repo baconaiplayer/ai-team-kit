@@ -18,6 +18,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { featureFlagOn } from '../flags'
 import type { PmCommandRow, Store } from '../store/types'
+import { getLocale, tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export const LOCAL_WORKER_FLAG = 'ai_local_worker'
 export const LOCAL_DEV_FLAG_KEY = 'ai_local_dev'
@@ -39,6 +41,8 @@ export interface AiLocalDeps {
   now?: () => Date
   /** 本機開發卡住幾小時算失敗、失敗幾次放棄 */
   dev?: { stuckHours?: number; maxFails?: number }
+  /** 錯誤訊息的語言（給 project.locale；沒給看 AITEAM_LANG／系統語言） */
+  locale?: Locale
 }
 
 const FINAL = ['done', 'failed', 'cancelled']
@@ -63,6 +67,7 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
   const s = d.store
   const now = d.now ?? (() => new Date())
   const iso = () => now().toISOString()
+  const t = tr(M, d.locale ?? getLocale())
 
   if (req.method === 'GET') {
     await s.setSetting('system', 'local_heartbeat', { at: iso() }, 'local')
@@ -79,7 +84,7 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
   }
   if (req.method !== 'POST') return { status: 405, body: { error: 'method' } }
   const b = (req.body && typeof req.body === 'object' ? req.body : null) as Record<string, unknown> | null
-  if (!b || typeof b.action !== 'string') return { status: 400, body: { error: 'action 必填' } }
+  if (!b || typeof b.action !== 'string') return { status: 400, body: { error: t('needAction') } }
 
   switch (b.action) {
     case 'flag':
@@ -87,7 +92,7 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
 
     case 'duty_run': {
       // 本機排程（launchd）做完回報一聲：收件匣的職責巡查讀進來記在負責人名下
-      if (typeof b.job !== 'string' || !b.job.trim()) return { status: 400, body: { error: 'job 必填' } }
+      if (typeof b.job !== 'string' || !b.job.trim()) return { status: 400, body: { error: t('needJob') } }
       const id = await s.insertDutyRun({ job: b.job.slice(0, 80), ok: b.ok !== false, result: (b.result ?? null) as never, error: typeof b.error === 'string' ? b.error.slice(0, 500) : null, at: iso() })
       return { status: 200, body: { ok: true, id } }
     }
@@ -117,7 +122,7 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
     case 'complete':
     case 'fail': {
       const r = b.result as { error?: unknown } | undefined
-      const err = b.action === 'fail' ? String(b.error ?? '（沒寫原因）') : typeof r?.error === 'string' ? r.error : ''
+      const err = b.action === 'fail' ? String(b.error ?? t('noReason')) : typeof r?.error === 'string' ? r.error : ''
       const st = await s.finishLocalJob(Number(b.id), err ? { error: err } : { result: (b.result ?? {}) as never }, iso())
       return st ? { status: 200, body: { ok: true, id: b.id, status: st } } : { status: 409, body: { error: 'not_claimable' } }
     }
@@ -137,7 +142,7 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
     case 'pm_update': {
       const patch: Partial<PmCommandRow> = {}
       if (typeof b.status === 'string') {
-        if (!['queued', 'planning', 'running', 'done', 'failed', 'cancelled'].includes(b.status)) return { status: 400, body: { error: 'status 不對' } }
+        if (!['queued', 'planning', 'running', 'done', 'failed', 'cancelled'].includes(b.status)) return { status: 400, body: { error: t('badStatus') } }
         patch.status = b.status as PmCommandRow['status']
         if (FINAL.includes(b.status)) patch.done_at = iso()
       }
@@ -155,6 +160,6 @@ export async function handleAiLocal(req: AiLocalRequest, d: AiLocalDeps): Promis
       }
     }
     default:
-      return { status: 400, body: { error: `不認得的 action：${b.action}` } }
+      return { status: 400, body: { error: t('unknownAction', { a: String(b.action) }) } }
   }
 }

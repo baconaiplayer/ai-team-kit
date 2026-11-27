@@ -16,3 +16,15 @@ export const CHECK_OUTPUT_RULE =
   '對外產出（公告、貼文、信、說明文件）送出前先對照現況：只寫已經上線、真的有的東西，不用決定紀錄禁止的字；檢查沒過就照問題改寫，還不過就不發。'
 
 export const CORE_RULES: readonly string[] = [OWNER_ONLY_RULE, ANY_INDUSTRY_RULE, CHECK_OUTPUT_RULE]
+
+/** 英文版的共同規矩（project.locale === 'en' 時給 AI 與範本用） */
+export const CORE_RULES_EN: readonly string[] = [
+  'Only money and the five owner-authority kinds go to the owner (spending money, deleting data, changing passwords/permissions/accounts, touching customers\' money or rights, publishing externally); do everything else yourself, and if you lack a tool ask the CTO for one (request_tool) instead of handing it off as "needs manual work".',
+  'Take on any industry: never refuse because you are "not familiar with this industry", "have not done this before" or "it is not my job"; research peers, find references and propose options; if a tool is missing, request_tool the CTO.',
+  'Before anything goes out (announcements, posts, emails, docs), check it against reality: only describe what is live and real, never use words the decision records forbid; if the check fails, rewrite to fix the issues, and if it still fails, do not publish.',
+]
+
+/** 照語言取共同規矩 */
+export function coreRules(locale: 'zh-TW' | 'en' = 'zh-TW'): readonly string[] {
+  return locale === 'en' ? CORE_RULES_EN : CORE_RULES
+}

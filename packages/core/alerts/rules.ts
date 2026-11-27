@@ -5,6 +5,8 @@
  * 每一則同時是那個帳號 PM 對話時間線裡的一則「通報」訊息（不是另一個收件匣）。
  */
 import { wallClock, ymdIn, zonedToUtc } from '../time'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type AlertLevel = 'urgent' | 'day' | 'digest'
 export type AlertPhase = 'alert' | 'update' | 'recovered' | 'info'
@@ -58,6 +60,22 @@ export const CORE_ALERT_KINDS: Record<string, KindRule> = {
   test: { level: 'urgent', repeatHourly: false, recoverMsg: true, label: '測試' },
 }
 
+const CORE_ALERT_LABEL_EN: Record<string, string> = {
+  site_down: 'Site down', rollback: 'Auto rollback', security: 'Security', high_risk_deploy: 'High-risk fix released', worker_down: 'Work machine offline',
+  ai_cost: 'AI spend spike', decisions: 'Approvals waiting', duty_job: 'Scheduled job broken for two days', task_needs_owner: 'Task needs the owner',
+  digest: 'Daily digest', test: 'Test',
+}
+
+/** 照語言取核心通報種類（只換 label） */
+export function coreAlertKinds(locale: Locale = 'zh-TW'): Record<string, KindRule> {
+  if (locale !== 'en') return CORE_ALERT_KINDS
+  return Object.fromEntries(Object.entries(CORE_ALERT_KINDS).map(([k, r]) => [k, { ...r, label: CORE_ALERT_LABEL_EN[k] ?? r.label }]))
+}
+
+/** 通報標題前面的「仍未恢復：」「已恢復：」（兩種語言都認得） */
+export const STILL_PREFIX = /^(?:仍未恢復：|Still not fixed: )+/
+export const RECOVERED_PREFIX = /^(?:已恢復：|Recovered: )/
+
 export type PrevAlert = { id: number; phase: AlertPhase; fingerprint: string | null; occurred_at: string }
 
 /**
@@ -99,16 +117,18 @@ export function aiCostSpike(todayUsd: number, prev7: number[]): boolean {
 }
 
 /** 自動退版那一則的標題：第 1 次／同一處第 2 次／第 3 次以上 */
-export function rollbackTitle(p: { name: string; status: 'done' | 'failed'; nth: number; paused: boolean; reason: string }): string {
-  const why = p.reason ? `：${p.reason.slice(0, 40)}` : ''
-  if (p.status === 'failed') return `${p.name}該退版但退不回去${why}`
-  if (p.nth >= 3) return `${p.name} 24 小時內第 ${p.nth} 次退版${p.paused ? '，自動推版已暫停、改排下一期' : ''}${why}`
-  if (p.nth === 2) return `${p.name}同一處 24 小時內第 2 次退版${why}`
-  return `${p.name}自動退回上一版${why}`
+export function rollbackTitle(p: { name: string; status: 'done' | 'failed'; nth: number; paused: boolean; reason: string }, locale: Locale = 'zh-TW'): string {
+  const t = tr(M, locale)
+  const v = { name: p.name, nth: p.nth, paused: p.paused, why: p.reason ? t('rbWhy', { reason: p.reason.slice(0, 40) }) : '' }
+  if (p.status === 'failed') return t('rbFailed', v)
+  if (p.nth >= 3) return t('rbNth', v)
+  if (p.nth === 2) return t('rbSecond', v)
+  return t('rbFirst', v)
 }
 
 /** 推播內容（點開打開辦公室、PM 對話捲到那則；網址格式由專案決定） */
-export function pushPayload(a: { id: number; level: AlertLevel; phase: AlertPhase; title: string; body: string; dedup_key: string }, url: (id: number) => string) {
-  const tag = a.phase === 'recovered' ? '已恢復' : a.level === 'digest' ? '摘要' : '通報'
-  return { title: `【${tag}】${a.phase === 'recovered' ? a.title.replace(/^已恢復：/, '') : a.title}`.slice(0, 120), body: a.body.slice(0, 300), url: url(a.id), tag: `owner-${a.dedup_key}`.slice(0, 64) }
+export function pushPayload(a: { id: number; level: AlertLevel; phase: AlertPhase; title: string; body: string; dedup_key: string }, url: (id: number) => string, locale: Locale = 'zh-TW') {
+  const t = tr(M, locale)
+  const tag = t(a.phase === 'recovered' ? 'tagRecovered' : a.level === 'digest' ? 'tagDigest' : 'tagAlert')
+  return { title: t('tagged', { tag, title: a.phase === 'recovered' ? a.title.replace(RECOVERED_PREFIX, '') : a.title }).slice(0, 120), body: a.body.slice(0, 300), url: url(a.id), tag: `owner-${a.dedup_key}`.slice(0, 64) }
 }

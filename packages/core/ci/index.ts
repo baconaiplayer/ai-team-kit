@@ -12,6 +12,8 @@ import { secretMatches } from '../secret'
 import type { AgentCore } from '../agentCore/core'
 import { toJson } from '../agentCore/core'
 import type { CiRunRow } from '../store/types'
+import { tr, type Locale } from '../i18n'
+import { M } from './messages'
 
 export type JobResult = 'success' | 'failure' | 'cancelled' | 'skipped' | string
 
@@ -41,9 +43,11 @@ export interface CiReporterOptions {
   now?: () => Date
 }
 
-export const branchLabel = (b: string, main = 'main') => (b === main ? '正式站' : b)
-export const triggerLabel = (event: string, branch: string, main = 'main') =>
-  event === 'smoke' ? `${branch} 冒煙測` : event === 'schedule' ? '夜間巡檢' : `${branchLabel(branch, main)} 自動測試`
+export const branchLabel = (b: string, main = 'main', locale: Locale = 'zh-TW') => (b === main ? tr(M, locale)('prod') : b)
+export const triggerLabel = (event: string, branch: string, main = 'main', locale: Locale = 'zh-TW') => {
+  const t = tr(M, locale)
+  return event === 'smoke' ? t('smoke', { branch }) : event === 'schedule' ? t('nightly') : t('auto', { branch: branchLabel(branch, main, locale) })
+}
 
 export function createCiReporter(o: CiReporterOptions) {
   const core = o.core
@@ -53,14 +57,16 @@ export function createCiReporter(o: CiReporterOptions) {
   const MAIN = o.mainBranch ?? 'main'
   const now = o.now ?? (() => new Date())
   const iso = () => now().toISOString()
+  const lang = core.project.locale
+  const t = tr(M, lang)
 
   async function ensureRunTask(p: CiStart): Promise<string | null> {
     const existing = await store.getCiRun(p.run_id)
     if (existing?.qa_task_id) return existing.qa_task_id
     if (!core.getRole(QA)) return null
-    const label = triggerLabel(p.event, p.branch, MAIN)
-    const { id } = await core.createTask({ createdBy: QA, assignee: QA, type: 'ci_run', title: `${label}（${p.sha.slice(0, 7)}）`, ref: { type: 'ci_run', id: String(p.run_id) }, payload: { branch: p.branch, event: p.event, run_url: p.run_url ?? null }, start: true })
-    await core.recordWork(QA, 'qa_test', `開始跑：${label}`, { taskId: id })
+    const label = triggerLabel(p.event, p.branch, MAIN, lang)
+    const { id } = await core.createTask({ createdBy: QA, assignee: QA, type: 'ci_run', title: t('runTitle', { label, sha: p.sha.slice(0, 7) }), ref: { type: 'ci_run', id: String(p.run_id) }, payload: { branch: p.branch, event: p.event, run_url: p.run_url ?? null }, start: true })
+    await core.recordWork(QA, 'qa_test', t('started', { label }), { taskId: id })
     return id
   }
 
@@ -84,13 +90,13 @@ export function createCiReporter(o: CiReporterOptions) {
     const failedList = tests.length
       ? tests
       : bad.length
-        ? bad.map(([g, r]) => (r === 'failure' ? `${g}（沒抓到明細，看 CI 記錄）` : `${g}：${r}（不是成功，當失敗處理）`))
-        : ['CI 沒回任何一項成功的結果（沒跑到測試，當失敗處理）']
+        ? bad.map(([g, r]) => (r === 'failure' ? t('noDetail', { g }) : t('notSuccess', { g, r })))
+        : [t('noResults')]
     const n = failed ? failedList.length : 0
-    const label = triggerLabel(p.event, p.branch, MAIN)
+    const label = triggerLabel(p.event, p.branch, MAIN, lang)
     await store.updateCiRun(p.run_id, { status, results: p.results, failed_tests: failed ? failedList : [], failed_count: n, finished_at: iso() })
 
-    const summary = status === 'passed' ? `${label}全過` : status === 'cancelled' ? `${label}被新的推版取代，略過` : `${label} ${n} 項失敗，交給技術長`
+    const summary = status === 'passed' ? t('passed', { label }) : status === 'cancelled' ? t('cancelled', { label }) : t('failed', { label, n })
     if (run?.qa_task_id) {
       await core.recordWork(QA, 'qa_test', summary, { taskId: run.qa_task_id, failed: status === 'failed' })
       await store.updateTask(run.qa_task_id, { status: 'done', finished_at: iso(), result: toJson({ summary }) })
@@ -99,23 +105,23 @@ export function createCiReporter(o: CiReporterOptions) {
     let ctoTask: string | null = null
     const open = (await store.listTasks({ assignee: CTO, type: 'ci_fix', status: ['todo', 'doing'], payloadContains: { branch: p.branch }, order: 'created_desc', limit: 1 }))[0] ?? null
     if (status === 'failed') {
-      const title = `修測試：${branchLabel(p.branch, MAIN)} ${n} 項失敗`
+      const title = t('fixTitle', { branch: branchLabel(p.branch, MAIN, lang), n })
       const payload = { branch: p.branch, run_id: p.run_id, run_url: p.run_url ?? run?.run_url ?? null, failed_tests: failedList }
       if (open) {
         ctoTask = open.id
         await store.updateTask(open.id, { title, ref_id: String(p.run_id), payload: toJson({ ...((open.payload as object) ?? {}), ...payload }) })
       } else if (core.getRole(CTO)) {
-        const t = await core.createTask({
+        const task = await core.createTask({
           createdBy: QA, assignee: CTO, type: 'ci_fix', title, ref: { type: 'ci_run', id: String(p.run_id) }, payload,
           priority: p.branch === MAIN ? 'urgent' : 'normal', start: o.fixMode === 'tracking',
         })
-        ctoTask = t.id
-        await core.recordWork(CTO, 'dev_change', `收到：${title}`, { taskId: t.id })
+        ctoTask = task.id
+        await core.recordWork(CTO, 'dev_change', t('received', { title }), { taskId: task.id })
       }
     } else if (status === 'passed' && open && p.run_id >= Number((open.payload as { run_id?: unknown } | null)?.run_id ?? 0)) {
       // 只有比那次紅燈新的綠燈才結案（舊的 run 晚到不算）
       ctoTask = open.id
-      const done = `${branchLabel(p.branch, MAIN)} 測試轉綠，結案`
+      const done = t('green', { branch: branchLabel(p.branch, MAIN, lang) })
       await core.recordWork(CTO, 'dev_change', done, { taskId: open.id })
       await store.updateTask(open.id, { status: 'done', blocked_on: null, finished_at: iso(), result: toJson({ summary: done }) })
     }
@@ -127,10 +133,10 @@ export function createCiReporter(o: CiReporterOptions) {
   async function lastNightlyProblem(): Promise<string | null> {
     const r = await store.latestCiRun('schedule', new Date(now().getTime() - 26 * 3600_000).toISOString())
     if (!r || r.status !== 'failed') return null
-    return `昨晚自動測試 ${r.failed_count} 項失敗（技術長處理中）`
+    return t('nightlyProblem', { n: r.failed_count })
   }
 
-  return { ciStart, ciFinish, lastNightlyProblem }
+  return { ciStart, ciFinish, lastNightlyProblem, locale: lang }
 }
 
 export type CiReporter = ReturnType<typeof createCiReporter>
@@ -140,8 +146,9 @@ export async function handleCiReport(req: { headers: Record<string, string | und
   const get = (k: string) => (typeof (req.headers as { get?: unknown }).get === 'function' ? (req.headers as { get(n: string): string | null }).get(k) : (req.headers as Record<string, string | undefined>)[k] ?? null)
   if (!secretMatches(get('x-cron-secret'), d.secret)) return { status: 401, body: { error: 'Unauthorized' } }
   const b = (req.body ?? {}) as Record<string, unknown>
+  const t = tr(M, d.reporter.locale ?? 'zh-TW')
   const runId = Number(b.run_id)
-  if (!Number.isFinite(runId) || !b.branch || !b.sha || !b.event) return { status: 400, body: { error: 'run_id、branch、sha、event 必填' } }
+  if (!Number.isFinite(runId) || !b.branch || !b.sha || !b.event) return { status: 400, body: { error: t('needFields') } }
   const base = { run_id: runId, branch: String(b.branch), sha: String(b.sha), event: String(b.event), run_url: b.run_url ? String(b.run_url) : undefined, commit_title: b.commit_title ? String(b.commit_title) : undefined }
   if (b.phase === 'start') return { status: 200, body: await d.reporter.ciStart({ ...base, attempt: Number(b.attempt) || 1 }) }
   if (b.phase === 'finish') {
@@ -149,5 +156,5 @@ export async function handleCiReport(req: { headers: Record<string, string | und
     const failed = Array.isArray(b.failed_tests) ? b.failed_tests.map(String) : []
     return { status: 200, body: await d.reporter.ciFinish({ ...base, results, failed_tests: failed }) }
   }
-  return { status: 400, body: { error: 'phase 要是 start 或 finish' } }
+  return { status: 400, body: { error: t('badPhase') } }
 }
