@@ -1,6 +1,6 @@
 {
   "name": "@baconaiplayer/ai-team-kit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "AI 團隊制度模組：AI 員工自己做事，只有花錢、刪資料、改權限、動客人的錢、對外公開這五種先問老闆。An AI team with governance rules.",
   "type": "module",
@@ -22,13 +22,13 @@
   },
   "devDependencies": {
     "@types/node": "20.19.30",
-    "@types/pg": "8.15.6",
     "typescript": "5.9.3",
     "vitest": "4.1.10"
   },
   "dependencies": {
     "pg": "8.16.3",
-    "tsx": "4.19.2"
+    "tsx": "4.19.2",
+    "@types/pg": "8.15.6"
   },
   "exports": {
     ".": "./packages/core/index.ts",
