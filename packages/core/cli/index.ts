@@ -1,0 +1,7 @@
+export { runDoctor, doctorText } from './doctor'
+export type { DoctorCheck, DoctorInput } from './doctor'
+export { exportTeam, importTeam, officeSnapshot, TEAM_EXPORT_VERSION } from './team'
+export type { TeamExport, OfficeSnapshot } from './team'
+export { main as cliMain } from './main'
+export { upgradePlan, applyUpgrade, kitBlock, replaceKitBlock, globToRe } from './upgrade'
+export type { Manifest, UpgradePlan } from './upgrade'

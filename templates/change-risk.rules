@@ -1,0 +1,5 @@
+# 專案自己的改動風險規則（scripts/change-risk.sh 先看這份，再看核心規則）。
+# 一行：level<TAB>路徑 glob（小寫）<TAB>理由。level 是 low 或 high。第一條對到的算數。
+# 例：
+# low	src/game/data/*	遊戲數值（測過可以自己推）
+# high	src/components/checkout*	結帳畫面

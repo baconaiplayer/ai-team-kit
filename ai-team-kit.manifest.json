@@ -1,0 +1,28 @@
+{
+  "$comment": "升級時：kit_managed 直接用新版覆蓋（專案改過就停下開任務給技術長，不硬蓋）；project_state 永遠不動。路徑是專案 repo 裡的相對路徑，支援 * 與 **。",
+  "manifestVersion": 1,
+  "kit_managed": [
+    "node_modules/@baconaiplayer/ai-team-kit/**",
+    ".github/workflows/ai-team-kit.yml",
+    "scripts/ai-team-kit/**",
+    ".claude/agents/*.md#kit-block",
+    "migrations/aiteam/**"
+  ],
+  "project_state": [
+    "aiteam.config.ts",
+    "agents/**",
+    "memory/**",
+    "decisions/**",
+    "docs/lessons/**",
+    "docs/spec/**",
+    "CLAUDE.md",
+    "src/**",
+    "app/**",
+    "lib/**",
+    "db/migrations/**"
+  ],
+  "notes": {
+    ".claude/agents/*.md#kit-block": "只覆蓋檔案裡 <!-- ai-team-kit:begin --> 到 <!-- ai-team-kit:end --> 那一段，其餘是專案自己的",
+    "migrations/aiteam/**": "只加不改；專案跑 ai-team-kit migrate 登記到 aiteam._kit_migrations"
+  }
+}

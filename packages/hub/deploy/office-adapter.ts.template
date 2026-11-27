@@ -1,0 +1,73 @@
+// 辦公室（監控中心）改接 office-hub 的轉接層範本。複製到辦公室專案的 lib/officeFloors.ts，照 docs/office-hub.md 第 5 節接。
+// 這支只在伺服器端跑（Next.js route／server component），不能進瀏覽器。
+//
+// 環境變數（辦公室部署那邊設）：
+//   HUB_URL          office-hub 對外網址（Cloudflare Tunnel 那個 hostname）
+//   HUB_CLIENT_KEY   跟 hub.env 同一把（hub 才相信轉過來的使用者 IP）
+//   HOME_FLOOR_KEY   主專案那層的代號（斷線時至少這層進得去）
+//   HOME_FLOOR_NAME  HOME_FLOOR_NO  HOME_FLOOR_STYLE
+import 'server-only'
+import { cookies } from 'next/headers'
+import { createHubClient, resolveFloors, homeFloorDefault, type FloorCache, type FloorsResult, type HubFloor } from '@baconaiplayer/ai-team-kit/packages/hub/client'
+import { COOKIE, openToken, verify, sign, sealToken, cookieOpts, type Session } from '@/lib/session'
+
+export const hub = createHubClient({ baseUrl: process.env.HUB_URL ?? '', clientKey: process.env.HUB_CLIENT_KEY, timeoutMs: 6_000 })
+
+export const HOME_FLOOR: HubFloor = homeFloorDefault({
+  key: process.env.HOME_FLOOR_KEY ?? 'home',
+  name: process.env.HOME_FLOOR_NAME ?? '主專案',
+  floor_no: Number(process.env.HOME_FLOOR_NO ?? 100),
+  style: process.env.HOME_FLOOR_STYLE ?? 'loft',
+})
+
+/** session 多兩欄：ht＝hub session（AES-GCM 封裝）、fl＝最後一次記住的樓層清單（不含通行證） */
+export type HubSession = Session & { src?: 'hub' | 'home'; ht?: string; fl?: FloorCache }
+
+// 同一個執行個體 20 秒內不重問 hub（通行證 10 分鐘，畫面每 8 分鐘來換）
+const memo = new Map<string, { at: number; r: FloorsResult }>()
+
+/** 這個人能進的樓層：hub → 記住的 → 只給主專案那層。斷線時也保證主專案那層在 */
+export async function floorsForSession(): Promise<FloorsResult & { session: HubSession | null }> {
+  const jar = await cookies()
+  const s = (await verify(jar.get(COOKIE)?.value)) as HubSession | null
+  if (!s) return { floors: [], source: 'hub', stale: false, reloginRequired: true, session: null }
+  // 主專案登入（hub 連不上時的退路）：只有主專案那層
+  if (s.src === 'home' || !s.ht) return { floors: [HOME_FLOOR], source: 'home', stale: true, session: s }
+  const token = await openToken(s.ht).catch(() => '')
+  const hit = memo.get(token)
+  if (hit && Date.now() - hit.at < 20_000) return { ...hit.r, session: s }
+  const { result, cache } = resolveFloors(await hub.floors(token), s.fl ?? null, HOME_FLOOR)
+  if (cache && cache.at !== s.fl?.at) {
+    // 記住這一份（寫回 session cookie；Vercel 沒有可寫的磁碟）。route handler 裡才寫得了 cookie，server component 裡會丟錯就跳過
+    try { jar.set(COOKIE, await sign({ ...s, fl: cache }), cookieOpts(s.exp)) } catch { /* 下一個 route 再記 */ }
+  }
+  if (memo.size > 50) memo.clear()
+  memo.set(token, { at: Date.now(), r: result })
+  return { ...result, session: s }
+}
+
+/** 給 /api/office/floors：畫面要的形狀（key、name、floor_no、style、can_enter）＋通行證與決定人 */
+export async function floorsResponse() {
+  const r = await floorsForSession()
+  if (r.reloginRequired) return { status: 401 as const, body: { error: '請重新登入' } }
+  return { status: 200 as const, body: { floors: r.floors, stale: r.stale, source: r.source } }
+}
+
+/** 這個人能不能進這一層（伺服器端判斷，不信前端）；斷線時照記住的清單，主專案那層一定可以 */
+export async function canEnter(floorKey: string): Promise<boolean> {
+  const r = await floorsForSession()
+  return !!r.floors.find((f) => f.key === floorKey)?.can_enter
+}
+
+/** 登入：先 hub；hub 連不上（不是密碼錯）才退回主專案自己的登入（只給主專案那層） */
+export async function loginViaHub(username: string, password: string, userIp: string, homeLogin: () => Promise<{ ok: boolean; token?: string; nickname?: string; status?: number; error?: string }>) {
+  const r = await hub.login(username, password, userIp)
+  if (r.ok) {
+    const fl = await hub.floors(r.token)
+    const cache = fl.ok ? { at: Date.now(), floors: fl.floors.map((f) => ({ ...f, floor_token: null })) } : undefined
+    return { ok: true as const, src: 'hub' as const, nickname: r.viewer.nickname ?? r.viewer.username, ht: await sealToken(r.token), fl: cache, isSuper: r.viewer.isSuper }
+  }
+  if (r.status !== null && r.status < 500) return { ok: false as const, status: r.status, error: r.error }
+  const h = await homeLogin() // hub 斷線：主專案登入
+  return h.ok ? { ok: true as const, src: 'home' as const, nickname: h.nickname ?? username, ht: undefined, fl: undefined, isSuper: false, homeToken: h.token } : { ok: false as const, status: h.status ?? 503, error: h.error ?? '登入失敗' }
+}

@@ -1,0 +1,13 @@
+{
+  "$comment": "office-hub import-read 的設定範例。來源資料庫只讀（BEGIN READ ONLY、最後 ROLLBACK）、不讀密碼雜湊。帳號、決定人、連線都從環境變數來，這個檔不寫任何專案的帳號。",
+  "sourceDatabaseUrlEnv": "HUB_IMPORT_SOURCE_URL",
+  "floorsTable": "public.office_floors",
+  "accessTable": "public.office_floor_access",
+  "accountsTable": "public.admins",
+  "rolesTable": "public.roles",
+  "superRoles": ["super_admin"],
+  "accountsEnv": "HUB_IMPORT_ACCOUNTS",
+  "decidersEnv": { "*": "HUB_IMPORT_DECIDERS" },
+  "protectedFloorsEnv": "HUB_IMPORT_PROTECTED",
+  "endpointEnv": {}
+}

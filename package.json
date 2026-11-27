@@ -1,0 +1,52 @@
+{
+  "name": "@baconaiplayer/ai-team-kit",
+  "version": "0.6.0",
+  "private": true,
+  "description": "AI 團隊制度模組：AI 員工自己做事，只有花錢、刪資料、改權限、動客人的錢、對外公開這五種先問老闆。An AI team with governance rules.",
+  "type": "module",
+  "main": "packages/core/index.ts",
+  "types": "packages/core/index.ts",
+  "bin": {
+    "ai-team-kit": "bin/ai-team-kit.mjs",
+    "office-hub": "bin/office-hub.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "scan": "bash scripts/scan-forbidden.sh && bash scripts/scan-forbidden.sh --self-test",
+    "ci": "npm run typecheck && npm test && npm run scan",
+    "gen:agents": "node --import tsx scripts/gen-agent-md.ts"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.30",
+    "@types/pg": "8.15.6",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  },
+  "dependencies": {
+    "pg": "8.16.3",
+    "tsx": "4.19.2"
+  },
+  "exports": {
+    ".": "./packages/core/index.ts",
+    "./packages/hub/client": "./packages/hub/client.ts",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baconaiplayer/ai-team-kit.git"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "governance",
+    "claude",
+    "llm",
+    "approval",
+    "ai-team"
+  ]
+}

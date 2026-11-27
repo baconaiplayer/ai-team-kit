@@ -1,0 +1,18 @@
+# Cloudflare Tunnel：把 office-hub（只聽 127.0.0.1）接到對外網址，工作主機不開任何對外埠。
+# office-hub setup 換好 {{…}} 產到 ~/.ai-team-kit/office-hub/cloudflared.yml。
+#   cloudflared tunnel login                      # 老闆用 Cloudflare 帳號授權一次
+#   cloudflared tunnel create {{TUNNEL_NAME}}       # 產生 {{TUNNEL_ID}} 與憑證檔
+#   cloudflared tunnel route dns {{TUNNEL_NAME}} {{HUB_HOSTNAME}}
+#   cloudflared --config ~/.ai-team-kit/office-hub/cloudflared.yml tunnel run   （或 cloudflared service install 常駐）
+tunnel: {{TUNNEL_ID}}
+credentials-file: {{CREDENTIALS_FILE}}
+ingress:
+  # 專案登記只給工作主機本機（init 打 127.0.0.1）；從外面進來一律擋
+  - hostname: {{HUB_HOSTNAME}}
+    path: ^/api/projects/
+    service: http_status:404
+  - hostname: {{HUB_HOSTNAME}}
+    service: http://127.0.0.1:{{HUB_PORT}}
+    originRequest:
+      connectTimeout: 10s
+  - service: http_status:404
